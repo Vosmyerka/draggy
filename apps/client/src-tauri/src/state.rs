@@ -39,7 +39,7 @@ impl Default for AppSettings {
             driver_name: "Racer".into(),
             truck_label: "Kenworth W900".into(),
             room_code: "DRAG01".into(),
-            github_repo: String::new(),
+            github_repo: "Vosmyerka/draggy".into(),
         }
     }
 }

@@ -1,35 +1,43 @@
 # DRAGGY — ATS / ETS2 Telemetry Race Tracker & Live Timing
 
-Высокопроизводительная система хронометража, прозрачный оверлей (аналог Dragy + F1 Live Timing) и сервер гонок для **American Truck Simulator** и **Euro Truck Simulator 2** (Convoy и TruckersMP) поверх официального Telemetry SDK (`scs-sdk-plugin`).
+Высокопроизводительная система хронометража, модульный прозрачный HUD-оверлей (аналог Dragy + F1 Live Timing) и сервер гонок для **American Truck Simulator** и **Euro Truck Simulator 2** (Convoy и TruckersMP) поверх официального Telemetry SDK (`scs-sdk-plugin`).
+
+## Основные возможности
+
+- **Режимы заездов:**
+  - **Быстрый Drag перед собой** (200м / 402м / 804м / 1000м / произвольная дистанция) с замером 0–60 MPH / 0–100 KM/H, 1/4 мили, максимальной скорости и перепада высот `ΔY`.
+  - **Кольцевые гонки (Circuit)** с настраиваемым числом кругов, секторами, защитой от срезок и живой разметкой трасс (`Track Recorder` по клавише `F10`).
+- **Модульный click-through HUD-оверлей:** 4 независимых перетаскиваемых виджета (спидометр и таймер, мини-карта трассы, Live Timing, светофор старта) с настройкой по клавише `F9`.
+- **Мультиплеер и роли:** встроенный локальный сервер или отдельный `draggy-server.exe` для VPS, запароленные комнаты, система ролей (Админ / Гонщик / Судья-наблюдатель), общий сброс заезда, передача админки и кик участников.
+- **Автоустановка плагина и автообновления:** автопоиск ATS/ETS2 через реестр Windows, установка `draggy-scs-telemetry.dll` в один клик и проверка обновлений через GitHub Releases (`Vosmyerka/draggy`).
 
 ## Структура монорепозитория
 
-- `crates/core` — ядро телеметрии (`Local\SCSTelemetry`), 2D-геометрия пересечения ворот с линейной интерполяцией (~1–2 мс), движки `DragEngine` / `CircuitEngine`, `AntiCheatMonitor`, `TrackRecorder`, Mock-генераторы и WebSocket-протокол.
-- `apps/server` — сервер Live Timing (`draggy-server`: Axum + Tokio + WebSockets + SQLite WAL + Discord Webhook). Работает как отдельный бинарник для VPS и как встраиваемый локальный сервер внутри клиента.
-- `apps/client` — десктопный клиент и прозрачный click-through HUD-оверлей (Tauri v2 + Svelte 5 + Tailwind CSS v4) с 120 Гц потоком телеметрии, хоткеем `F9` для перетаскивания HUD и автоустановкой `scs-telemetry.dll`.
-- `tracks/` — примеры JSON-конфигураций трасс (`ats_drag_quarter_mile.json`, `ats_circuit_demo.json`).
+- `crates/core` — ядро телеметрии (`Local\SCSTelemetry`), 2D-геометрия пересечения ворот с линейной интерполяцией (~1–2 мс), движки `DragEngine` / `CircuitEngine`, `AntiCheatMonitor`, `TrackRecorder` и WebSocket-протокол.
+- `apps/server` — сервер Live Timing (`draggy-server`: Axum + Tokio + WebSockets + SQLite WAL + Discord Webhook).
+- `apps/client` — десктопный клиент и прозрачный HUD-оверлей (Tauri v2 + Svelte 5 + Tailwind CSS v4).
 
-## Запуск и сборка (Windows)
+## Сборка из исходников (Windows)
 
-### 1. Тесты всего рабочего пространства
 ```powershell
+# 1. Тесты
 cargo test --workspace
-```
 
-### 2. Отдельный сервер Live Timing (для VPS / локальной сети)
-```powershell
-$env:DRAGGY_BIND = "0.0.0.0:7878"
-$env:DRAGGY_DB = "draggy.db"
-# Опционально — отправка итогов в Discord:
-# $env:DRAGGY_DISCORD_WEBHOOK = "https://discord.com/api/webhooks/..."
-cargo run --release -p draggy-server
-```
-
-### 3. Десктопный клиент + HUD-оверлей
-```powershell
+# 2. Сборка фронтенда
 cd apps/client
 npm install
-npm run tauri dev
+npm run build
+cd ../..
+
+# 3. Release-бинарники
+cargo build --release -p draggy-server
+cargo build --release -p draggy-client --features tauri/custom-protocol
 ```
-Для работы оверлея поверх игры переведите ATS / ETS2 в режим **Borderless Windowed (Без рамки)**.
-Нажмите **`F9`** в любой момент, чтобы переключить режим перетаскивания окна HUD (по умолчанию оверлей `click-through` и не перехватывает клики мыши).
+
+---
+
+## Авторство и отказ от ответственности
+
+- **Автор кода:** разработано ИИ-ассистентом **Antigravity** (Google DeepMind) по запросу и требованиям владельца репозитория.
+- **Лицензия:** проект распространяется под лицензией **[MIT License](LICENSE)**.
+- **Отказ от ответственности (Disclaimer):** программное обеспечение предоставляется **«КАК ЕСТЬ» (AS IS)**, без каких-либо явных или подразумеваемых гарантий. Владелец репозитория и авторы **не несут никакой ответственности** за любые прямые или косвенные убытки, ошибки, сбои в работе ПО или последствия использования данного кода и собранных файлов. Использование осуществляется исключительно на ваш собственный риск.

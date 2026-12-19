@@ -46,7 +46,7 @@
   let roomCode = $state('DRAG01');
   let roomPassword = $state('');
   let speedUnit = $state<'auto' | 'kph' | 'mph'>('auto');
-  let githubRepo = $state('');
+  let githubRepo = $state('Vosmyerka/draggy');
   let updateInfo = $state<UpdateInfo | null>(null);
   let checkingUpdates = $state(false);
   let installingUpdate = $state(false);
@@ -124,7 +124,7 @@
       driverName = saved.driver_name;
       truckLabel = saved.truck_label;
       roomCode = saved.room_code;
-      githubRepo = saved.github_repo ?? '';
+      githubRepo = saved.github_repo && saved.github_repo.trim().length > 0 ? saved.github_repo : 'Vosmyerka/draggy';
       await refreshPlugins();
       await refreshLogs();
       savedTracks = await invoke<TrackConfig[]>('list_saved_tracks');
