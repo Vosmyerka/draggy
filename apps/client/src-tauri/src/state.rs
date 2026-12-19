@@ -259,6 +259,7 @@ impl ClientRuntime {
         self.hud.last_sector_ms = None;
         self.hud.false_start = false;
         self.hud.last_violation = None;
+        self.hud.race_state = "idle".into();
         self.hud.elapsed_ms = 0;
         self.hud.current_lap = 0;
         self.hud.lights_active = 0;
@@ -735,6 +736,7 @@ pub async fn connect_ws_room(
                                     }
                                 }
                                 ServerMsg::RoomState { room_code, host_id, track, drivers, phase, has_password } => {
+                                    let prev_phase = rt.hud.room_phase.clone();
                                     rt.hud.room_code = Some(room_code);
                                     rt.hud.room_has_password = has_password;
                                     rt.hud.host_id = Some(host_id.clone());
@@ -748,7 +750,22 @@ pub async fn connect_ws_room(
                                         RoomPhase::Racing => "racing",
                                         RoomPhase::Finished => "finished",
                                     }.into();
-                                    if let Some(t) = track {
+                                    // Reset local engine if server returned room to Lobby from an active race/countdown
+                                    // (ensures reset works even with older draggy-server binaries!)
+                                    if phase == RoomPhase::Lobby
+                                        && matches!(prev_phase.as_str(), "countdown" | "racing" | "finished")
+                                    {
+                                        if let Some(t) = rt.active_track.clone() {
+                                            rt.set_track(t);
+                                        } else {
+                                            rt.countdown = None;
+                                            rt.hud.lights_active = 0;
+                                            rt.hud.elapsed_ms = 0;
+                                            rt.hud.race_state = "idle".into();
+                                            rt.hud.gate_splits.clear();
+                                            rt.hud.final_results.clear();
+                                        }
+                                    } else if let Some(t) = track {
                                         if rt.active_track.as_ref() != Some(&t) {
                                             rt.set_track(t);
                                         }

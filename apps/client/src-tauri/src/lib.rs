@@ -446,6 +446,18 @@ fn reset_local_race(state: State<'_, AppStateWrapper>) -> Result<(), String> {
         }
         rt.log("INFO", "Отправлен общий сброс заезда всем участникам комнаты");
         rt.send_ws(ClientMsg::HostResetRace);
+        // Also reset host locally right away so timer/lights stop instantaneously
+        if let Some(track) = rt.active_track.clone() {
+            rt.set_track(track);
+        } else {
+            rt.countdown = None;
+            rt.hud.lights_active = 0;
+            rt.hud.elapsed_ms = 0;
+            rt.hud.race_state = "idle".into();
+            rt.hud.gate_splits.clear();
+            rt.hud.final_results.clear();
+        }
+        rt.push_hud();
         return Ok(());
     }
     let track = rt

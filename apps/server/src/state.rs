@@ -17,6 +17,7 @@ pub struct RoomState {
     pub drivers: HashMap<String, DriverLiveState>,
     pub direct_senders: HashMap<String, mpsc::UnboundedSender<String>>,
     pub tick: u64,
+    pub race_epoch: u64,
     pub tx: broadcast::Sender<Arc<String>>,
 }
 
@@ -32,6 +33,7 @@ impl RoomState {
             drivers: HashMap::new(),
             direct_senders: HashMap::new(),
             tick: 0,
+            race_epoch: 0,
             tx,
         }
     }

@@ -233,6 +233,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 continue;
                             }
                             r.phase = RoomPhase::Countdown;
+                            r.race_epoch += 1;
+                            let my_epoch = r.race_epoch;
                             for d in r.drivers.values_mut() {
                                 d.reset_for_race();
                             }
@@ -246,12 +248,12 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             r.broadcast(&snapshot);
                             drop(r);
 
-                            // Transition phase to Racing after countdown finishes
+                            // Transition phase to Racing after countdown finishes (only if not reset!)
                             let room_clone = room.clone();
                             tokio::spawn(async move {
                                 tokio::time::sleep(Duration::from_millis(delay as u64)).await;
                                 let mut r = room_clone.write().await;
-                                if r.phase == RoomPhase::Countdown {
+                                if r.phase == RoomPhase::Countdown && r.race_epoch == my_epoch {
                                     r.phase = RoomPhase::Racing;
                                     let snapshot = r.room_state_msg();
                                     r.broadcast(&snapshot);
@@ -270,6 +272,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 continue;
                             }
                             r.phase = RoomPhase::Lobby;
+                            r.race_epoch += 1;
                             for d in r.drivers.values_mut() {
                                 d.reset_for_race();
                                 d.ready = false;
