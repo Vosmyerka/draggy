@@ -250,7 +250,7 @@ async fn start_local_server(
     };
     let handle = start_server(ServerConfig {
         bind_addr,
-        db_path: PathBuf::from("draggy_local.db"),
+        db_path: state::local_db_path(),
         discord_webhook,
     })
     .await
@@ -445,12 +445,44 @@ fn ws_url_to_http_history(ws_url: &str) -> Option<String> {
     }
 }
 
+fn merge_history_record(combined: &mut Vec<RaceHistoryRecord>, item: RaceHistoryRecord) {
+    if let Some(existing) = combined.iter_mut().find(|local| {
+        local.room_code == item.room_code
+            && local.track_id == item.track_id
+            && local.finished_at.get(..16) == item.finished_at.get(..16)
+    }) {
+        // Prefer the record with more drivers (e.g. full multiplayer protocol over solo fallback),
+        // or if equal, preserve whichever has breadcrumb trail points.
+        let item_has_trail = item.results.iter().any(|r| !r.trail.is_empty());
+        let existing_has_trail = existing.results.iter().any(|r| !r.trail.is_empty());
+        if item.results.len() > existing.results.len()
+            || (item.results.len() == existing.results.len() && item_has_trail && !existing_has_trail)
+        {
+            *existing = item;
+        }
+    } else {
+        combined.push(item);
+    }
+}
+
 #[tauri::command]
 async fn get_race_history() -> Result<Vec<RaceHistoryRecord>, String> {
-    let mut combined = match Database::open("draggy_local.db") {
-        Ok(db) => db.list_race_history(50).await.unwrap_or_default(),
-        Err(_) => Vec::new(),
-    };
+    let mut combined: Vec<RaceHistoryRecord> = Vec::new();
+    let exe_db = state::local_db_path();
+    if let Ok(db) = Database::open(&exe_db) {
+        for item in db.list_race_history(50).await.unwrap_or_default() {
+            merge_history_record(&mut combined, item);
+        }
+    }
+    // Also check legacy relative `draggy_local.db` if CWD differs from exe directory
+    let cwd_db = PathBuf::from("draggy_local.db");
+    if cwd_db.exists() && cwd_db != exe_db {
+        if let Ok(db) = Database::open(&cwd_db) {
+            for item in db.list_race_history(50).await.unwrap_or_default() {
+                merge_history_record(&mut combined, item);
+            }
+        }
+    }
 
     // Also pull history from configured VPS server (if not localhost) so VPS races show up too
     let settings = load_app_settings();
@@ -464,14 +496,7 @@ async fn get_race_history() -> Result<Vec<RaceHistoryRecord>, String> {
                 if let Ok(resp) = client.get(&http_url).send().await {
                     if let Ok(remote) = resp.json::<Vec<RaceHistoryRecord>>().await {
                         for item in remote {
-                            let dup = combined.iter().any(|local| {
-                                local.room_code == item.room_code
-                                    && local.track_id == item.track_id
-                                    && local.finished_at.get(..16) == item.finished_at.get(..16)
-                            });
-                            if !dup {
-                                combined.push(item);
-                            }
+                            merge_history_record(&mut combined, item);
                         }
                     }
                 }

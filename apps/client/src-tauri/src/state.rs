@@ -478,20 +478,78 @@ fn is_game_window_foreground() -> bool {
     true
 }
 
+/// Resolve the persistent SQLite database path next to the DRAGGY executable
+/// (so double-clicking DRAGGY.exe from any working directory always uses the same DB).
+pub fn local_db_path() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("draggy_local.db")))
+        .unwrap_or_else(|| std::path::PathBuf::from("draggy_local.db"))
+}
+
 /// Persist a completed race record to `draggy_local.db` asynchronously (never blocks telemetry loop).
 fn save_history_async(
+    runtime: Arc<Mutex<ClientRuntime>>,
     room_code: String,
     track_id: String,
     track_name: String,
     results: Vec<FinalEntry>,
 ) {
+    let db_path = local_db_path();
+    let track_label = track_name.clone();
     std::thread::spawn(move || {
-        if let Ok(db) = Database::open("draggy_local.db") {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            if let Ok(rt) = rt {
-                let _ = rt.block_on(db.save_race_results(room_code, track_id, track_name, results));
+        match Database::open(&db_path) {
+            Ok(db) => {
+                match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => {
+                        match rt.block_on(db.save_race_results(
+                            room_code,
+                            track_id,
+                            track_name,
+                            results,
+                        )) {
+                            Ok(()) => {
+                                if let Ok(mut guard) = runtime.lock() {
+                                    guard.log(
+                                        "INFO",
+                                        format!("Заезд сохранён в историю ({})", track_label),
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                if let Ok(mut guard) = runtime.lock() {
+                                    guard.log(
+                                        "ERROR",
+                                        format!("Ошибка сохранения истории заезда: {}", e),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(mut guard) = runtime.lock() {
+                            guard.log(
+                                "ERROR",
+                                format!("Ошибка Tokio runtime при сохранении истории: {}", e),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if let Ok(mut guard) = runtime.lock() {
+                    guard.log(
+                        "ERROR",
+                        format!(
+                            "Не удалось открыть БД истории ({}): {}",
+                            db_path.display(),
+                            e
+                        ),
+                    );
+                }
             }
         }
     });
@@ -642,15 +700,25 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                 gear,
                                             } => {
                                                 pending_sound = Some("gate");
-                                                if rt.ws_out_tx.is_none() {
-                                                    let gate_name = rt
-                                                        .active_track
-                                                        .as_ref()
-                                                        .and_then(|t| t.gates.get(gate_idx as usize))
-                                                        .map(|g| g.name.clone())
-                                                        .unwrap_or_else(|| format!("Gate {}", gate_idx));
+                                                let gate_name = rt
+                                                    .active_track
+                                                    .as_ref()
+                                                    .and_then(|t| t.gates.get(gate_idx as usize))
+                                                    .map(|g| g.name.clone())
+                                                    .unwrap_or_else(|| format!("Gate {}", gate_idx));
+                                                let my_id = rt
+                                                    .hud
+                                                    .my_driver_id
+                                                    .clone()
+                                                    .unwrap_or_else(|| "local".into());
+                                                let already = rt.hud.gate_splits.iter().any(|s| {
+                                                    s.driver_id == my_id
+                                                        && s.lap == 1
+                                                        && s.gate_idx == gate_idx
+                                                });
+                                                if !already {
                                                     rt.hud.gate_splits.push(GateSplitRecord {
-                                                        driver_id: "local".into(),
+                                                        driver_id: my_id,
                                                         driver_name: rt.local_driver_name.clone(),
                                                         lap: 1,
                                                         gate_idx,
@@ -684,28 +752,48 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                         reasons
                                                     ));
                                                 }
-                                                if rt.ws_out_tx.is_none() {
-                                                    let entry = FinalEntry {
-                                                        position: 1,
-                                                        driver_id: "local".into(),
-                                                        name: rt.local_driver_name.clone(),
-                                                        vehicle_name: rt.hud.detected_vehicle.clone(),
-                                                        status: DriverStatus::Finished,
-                                                        total_ms: Some(metrics.total_ms),
-                                                        best_lap_ms: None,
-                                                        drag_metrics: Some(metrics.clone()),
-                                                        valid,
-                                                        invalid_reasons: rt.local_invalid_reasons.clone(),
-                                                        trail: rt.current_trail.clone(),
-                                                    };
+                                                // Always show local FinalEntry and persist to local history
+                                                // (even in a room / remote VPS that may not echo FinalResults).
+                                                let my_id = rt
+                                                    .hud
+                                                    .my_driver_id
+                                                    .clone()
+                                                    .unwrap_or_else(|| "local".into());
+                                                let entry = FinalEntry {
+                                                    position: 1,
+                                                    driver_id: my_id,
+                                                    name: rt.local_driver_name.clone(),
+                                                    vehicle_name: rt.hud.detected_vehicle.clone(),
+                                                    status: DriverStatus::Finished,
+                                                    total_ms: Some(metrics.total_ms),
+                                                    best_lap_ms: None,
+                                                    drag_metrics: Some(metrics.clone()),
+                                                    valid,
+                                                    invalid_reasons: rt.local_invalid_reasons.clone(),
+                                                    trail: rt.current_trail.clone(),
+                                                };
+                                                if rt.hud.final_results.is_empty() {
                                                     rt.hud.final_results = vec![entry.clone()];
-                                                    let (tid, tname) = rt
-                                                        .active_track
-                                                        .as_ref()
-                                                        .map(|t| (t.id.clone(), t.name.clone()))
-                                                        .unwrap_or_else(|| ("solo-drag".into(), "Solo Drag".into()));
-                                                    save_history_async("SOLO".into(), tid, tname, vec![entry]);
                                                 }
+                                                let rc = rt
+                                                    .hud
+                                                    .room_code
+                                                    .clone()
+                                                    .unwrap_or_else(|| "SOLO".into());
+                                                let (tid, tname) = rt
+                                                    .active_track
+                                                    .as_ref()
+                                                    .map(|t| (t.id.clone(), t.name.clone()))
+                                                    .unwrap_or_else(|| {
+                                                        ("solo-drag".into(), "Solo Drag".into())
+                                                    });
+                                                save_history_async(
+                                                    runtime.clone(),
+                                                    rc,
+                                                    tid,
+                                                    tname,
+                                                    vec![entry],
+                                                );
                                                 ws_msgs.push(ClientMsg::RaceFinished {
                                                     total_ms: metrics.total_ms,
                                                     best_lap_ms: None,
@@ -776,15 +864,25 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                 rt.hud.last_delta_ms = delta_ms;
                                                 rt.hud.last_sector_pb = is_best_sector;
                                                 pending_sound = Some(if is_best_sector { "pb" } else { "gate" });
-                                                if rt.ws_out_tx.is_none() {
-                                                    let gate_name = rt
-                                                        .active_track
-                                                        .as_ref()
-                                                        .and_then(|t| t.gates.get(gate_idx as usize))
-                                                        .map(|g| g.name.clone())
-                                                        .unwrap_or_else(|| format!("Gate {}", gate_idx));
+                                                let gate_name = rt
+                                                    .active_track
+                                                    .as_ref()
+                                                    .and_then(|t| t.gates.get(gate_idx as usize))
+                                                    .map(|g| g.name.clone())
+                                                    .unwrap_or_else(|| format!("Gate {}", gate_idx));
+                                                let my_id = rt
+                                                    .hud
+                                                    .my_driver_id
+                                                    .clone()
+                                                    .unwrap_or_else(|| "local".into());
+                                                let already = rt.hud.gate_splits.iter().any(|s| {
+                                                    s.driver_id == my_id
+                                                        && s.lap == lap
+                                                        && s.gate_idx == gate_idx
+                                                });
+                                                if !already {
                                                     rt.hud.gate_splits.push(GateSplitRecord {
-                                                        driver_id: "local".into(),
+                                                        driver_id: my_id,
                                                         driver_name: rt.local_driver_name.clone(),
                                                         lap,
                                                         gate_idx,
@@ -821,28 +919,48 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                         reasons
                                                     ));
                                                 }
-                                                if rt.ws_out_tx.is_none() {
-                                                    let entry = FinalEntry {
-                                                        position: 1,
-                                                        driver_id: "local".into(),
-                                                        name: rt.local_driver_name.clone(),
-                                                        vehicle_name: rt.hud.detected_vehicle.clone(),
-                                                        status: DriverStatus::Finished,
-                                                        total_ms: Some(total_ms),
-                                                        best_lap_ms,
-                                                        drag_metrics: None,
-                                                        valid,
-                                                        invalid_reasons: rt.local_invalid_reasons.clone(),
-                                                        trail: rt.current_trail.clone(),
-                                                    };
+                                                // Always show local FinalEntry and persist to local history
+                                                // (even in a room / remote VPS that may not echo FinalResults).
+                                                let my_id = rt
+                                                    .hud
+                                                    .my_driver_id
+                                                    .clone()
+                                                    .unwrap_or_else(|| "local".into());
+                                                let entry = FinalEntry {
+                                                    position: 1,
+                                                    driver_id: my_id,
+                                                    name: rt.local_driver_name.clone(),
+                                                    vehicle_name: rt.hud.detected_vehicle.clone(),
+                                                    status: DriverStatus::Finished,
+                                                    total_ms: Some(total_ms),
+                                                    best_lap_ms,
+                                                    drag_metrics: None,
+                                                    valid,
+                                                    invalid_reasons: rt.local_invalid_reasons.clone(),
+                                                    trail: rt.current_trail.clone(),
+                                                };
+                                                if rt.hud.final_results.is_empty() {
                                                     rt.hud.final_results = vec![entry.clone()];
-                                                    let (tid, tname) = rt
-                                                        .active_track
-                                                        .as_ref()
-                                                        .map(|t| (t.id.clone(), t.name.clone()))
-                                                        .unwrap_or_else(|| ("solo-circuit".into(), "Solo Circuit".into()));
-                                                    save_history_async("SOLO".into(), tid, tname, vec![entry]);
                                                 }
+                                                let rc = rt
+                                                    .hud
+                                                    .room_code
+                                                    .clone()
+                                                    .unwrap_or_else(|| "SOLO".into());
+                                                let (tid, tname) = rt
+                                                    .active_track
+                                                    .as_ref()
+                                                    .map(|t| (t.id.clone(), t.name.clone()))
+                                                    .unwrap_or_else(|| {
+                                                        ("solo-circuit".into(), "Solo Circuit".into())
+                                                    });
+                                                save_history_async(
+                                                    runtime.clone(),
+                                                    rc,
+                                                    tid,
+                                                    tname,
+                                                    vec![entry],
+                                                );
                                                 ws_msgs.push(ClientMsg::RaceFinished {
                                                     total_ms,
                                                     best_lap_ms,
@@ -914,6 +1032,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                 };
                                                 rt.hud.final_results = vec![entry.clone()];
                                                 save_history_async(
+                                                    runtime.clone(),
                                                     "FREE".into(),
                                                     "free-dragy-402m".into(),
                                                     "Free Dragy (402m)".into(),
@@ -1021,7 +1140,20 @@ pub async fn connect_ws_room(
                 maybe_in = ws_rx.next() => {
                     let Some(Ok(msg)) = maybe_in else { break; };
                     if let Message::Text(text) = msg {
-                        if let Ok(srv_msg) = serde_json::from_str::<ServerMsg>(&text) {
+                        match serde_json::from_str::<ServerMsg>(&text) {
+                            Err(e) => {
+                                let preview: String = text.chars().take(180).collect();
+                                if let Ok(mut rt) = rt_clone.lock() {
+                                    rt.log(
+                                        "WARN",
+                                        format!(
+                                            "Неизвестный формат сообщения от сервера: {} | {}",
+                                            e, preview
+                                        ),
+                                    );
+                                }
+                            }
+                            Ok(srv_msg) => {
                             let mut rt = rt_clone.lock().unwrap();
                             match srv_msg {
                                 ServerMsg::Pong { client_t_ms, .. } => {
@@ -1116,7 +1248,14 @@ pub async fn connect_ws_room(
                                     rt.push_hud();
                                 }
                                 ServerMsg::GateSplit { record } => {
-                                    rt.hud.gate_splits.push(record);
+                                    let dup = rt.hud.gate_splits.iter().any(|s| {
+                                        s.driver_id == record.driver_id
+                                            && s.lap == record.lap
+                                            && s.gate_idx == record.gate_idx
+                                    });
+                                    if !dup {
+                                        rt.hud.gate_splits.push(record);
+                                    }
                                     rt.push_hud();
                                 }
                                 ServerMsg::FinalResults { mut results } => {
@@ -1134,14 +1273,18 @@ pub async fn connect_ws_room(
                                     }
                                     rt.hud.final_results = results.clone();
                                     // Save multiplayer results locally when connected to a remote server
-                                    if rt.local_server.is_none() && !results.is_empty() {
+                                    // (for >1 drivers or spectator mode; single local driver is already saved on finish)
+                                    let should_save = rt.local_server.is_none()
+                                        && !results.is_empty()
+                                        && (results.len() > 1 || rt.hud.spectator_mode);
+                                    if should_save {
                                         let rc = rt.hud.room_code.clone().unwrap_or_else(|| "MP".into());
                                         let (tid, tname) = rt
                                             .active_track
                                             .as_ref()
                                             .map(|t| (t.id.clone(), t.name.clone()))
                                             .unwrap_or_else(|| ("mp-track".into(), "Track".into()));
-                                        save_history_async(rc, tid, tname, results);
+                                        save_history_async(rt_clone.clone(), rc, tid, tname, results);
                                     }
                                     rt.push_hud();
                                 }
@@ -1149,6 +1292,7 @@ pub async fn connect_ws_room(
                                     rt.hud.last_violation = Some(message);
                                     rt.push_hud();
                                 }
+                            }
                             }
                         }
                     }
