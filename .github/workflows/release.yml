@@ -1,0 +1,52 @@
+name: Build & Publish DRAGGY Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Svelte 5 frontend
+        working-directory: apps/client
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build release binaries
+        run: |
+          cargo build --release -p draggy-server
+          cargo build --release -p draggy-client --features tauri/custom-protocol
+
+      - name: Prepare release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Copy-Item target/release/draggy-client.exe dist-release/DRAGGY.exe
+          Copy-Item target/release/draggy-server.exe dist-release/draggy-server.exe
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist-release/DRAGGY.exe
+            dist-release/draggy-server.exe

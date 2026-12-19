@@ -1,0 +1,441 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::response::IntoResponse;
+use draggy_core::{ClientMsg, DriverStatus, RoomPhase, ServerMsg, ViolationKind};
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+use crate::discord::post_results_to_discord;
+use crate::state::{AppState, RoomState, now_unix_ms};
+use crate::timing::DriverLiveState;
+
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+async fn handle_socket(socket: WebSocket, state: AppState) {
+    let driver_id = Uuid::new_v4().to_string();
+    let (mut ws_tx, mut ws_rx) = socket.split();
+
+    let (direct_tx, mut direct_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+    let mut current_room: Option<Arc<RwLock<RoomState>>> = None;
+    let mut room_rx: Option<tokio::sync::broadcast::Receiver<Arc<String>>> = None;
+
+    // Dedicated writer task or select loop
+    loop {
+        tokio::select! {
+            // 1. Direct message to this client (Welcome, Pong, Error)
+            Some(msg_json) = direct_rx.recv() => {
+                if ws_tx.send(Message::Text(msg_json.into())).await.is_err() {
+                    break;
+                }
+            }
+            // 2. Room broadcast message
+            Ok(bcast_json) = async {
+                match &mut room_rx {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if ws_tx.send(Message::Text((*bcast_json).clone().into())).await.is_err() {
+                    break;
+                }
+            }
+            // 3. Incoming WebSocket message from client
+            maybe_msg = ws_rx.next() => {
+                let Some(Ok(msg)) = maybe_msg else {
+                    break;
+                };
+                let text = match msg {
+                    Message::Text(t) => t.to_string(),
+                    Message::Close(_) => break,
+                    Message::Ping(p) => {
+                        let _ = ws_tx.send(Message::Pong(p)).await;
+                        continue;
+                    }
+                    _ => continue,
+                };
+
+                let parsed: ClientMsg = match serde_json::from_str(&text) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        send_direct(&direct_tx, &ServerMsg::Error {
+                            message: format!("invalid message: {}", e),
+                        });
+                        continue;
+                    }
+                };
+
+                match parsed {
+                    ClientMsg::Ping { client_t_ms } => {
+                        send_direct(&direct_tx, &ServerMsg::Pong {
+                            client_t_ms,
+                            server_t_ms: now_unix_ms(),
+                        });
+                    }
+
+                    ClientMsg::JoinRoom { room_code, driver_name, truck_label, password } => {
+                        let clean_pw = password
+                            .map(|p| p.trim().to_string())
+                            .filter(|p| !p.is_empty());
+
+                        let room = state.get_or_create_room(&room_code, &driver_id).await;
+                        let is_host;
+                        {
+                            let mut r = room.write().await;
+                            if r.drivers.is_empty() {
+                                // New or empty room: creator becomes Admin and sets optional password
+                                r.host_id = driver_id.clone();
+                                r.password = clean_pw;
+                            } else if let Some(required_pw) = &r.password {
+                                if clean_pw.as_deref() != Some(required_pw.as_str()) {
+                                    send_direct(&direct_tx, &ServerMsg::Error {
+                                        message: "Неверный пароль комнаты".into(),
+                                    });
+                                    continue;
+                                }
+                            }
+
+                            // Leave previous room if any (only after password check passed!)
+                            drop(r);
+                            if let Some(prev_room) = current_room.take() {
+                                leave_room(&prev_room, &driver_id).await;
+                            }
+
+                            let mut r = room.write().await;
+                            is_host = r.host_id == driver_id;
+                            r.drivers.insert(
+                                driver_id.clone(),
+                                DriverLiveState::new(driver_id.clone(), driver_name, truck_label),
+                            );
+                            r.direct_senders.insert(driver_id.clone(), direct_tx.clone());
+                            room_rx = Some(r.tx.subscribe());
+                            send_direct(&direct_tx, &ServerMsg::Welcome {
+                                driver_id: driver_id.clone(),
+                                is_host,
+                            });
+                            let snapshot = r.room_state_msg();
+                            r.broadcast(&snapshot);
+                        }
+                        current_room = Some(room);
+                    }
+
+                    ClientMsg::SetReady { ready } => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            if let Some(d) = r.drivers.get_mut(&driver_id) {
+                                d.ready = ready;
+                                d.status = if ready { DriverStatus::Ready } else { DriverStatus::Lobby };
+                            }
+                            let snapshot = r.room_state_msg();
+                            r.broadcast(&snapshot);
+                        }
+                    }
+
+                    ClientMsg::SetSpectator { spectator } => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            if let Some(d) = r.drivers.get_mut(&driver_id) {
+                                d.spectator = spectator;
+                                if spectator {
+                                    d.status = DriverStatus::Lobby;
+                                }
+                            }
+                            let snapshot = r.room_state_msg();
+                            r.broadcast(&snapshot);
+                            r.broadcast_standings();
+                        }
+                    }
+
+                    ClientMsg::HostTransferAdmin { target_driver_id } => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            if r.host_id != driver_id {
+                                send_direct(&direct_tx, &ServerMsg::Error {
+                                    message: "только админ комнаты может передать права".into(),
+                                });
+                                continue;
+                            }
+                            if r.drivers.contains_key(&target_driver_id) {
+                                r.host_id = target_driver_id;
+                                let snapshot = r.room_state_msg();
+                                r.broadcast(&snapshot);
+                            }
+                        }
+                    }
+
+                    ClientMsg::HostKickDriver { target_driver_id } => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            if r.host_id != driver_id {
+                                send_direct(&direct_tx, &ServerMsg::Error {
+                                    message: "только админ комнаты может кикать участников".into(),
+                                });
+                                continue;
+                            }
+                            if target_driver_id == driver_id {
+                                continue;
+                            }
+                            r.drivers.remove(&target_driver_id);
+                            if let Some(tx) = r.direct_senders.remove(&target_driver_id) {
+                                send_direct(&tx, &ServerMsg::Kicked {
+                                    reason: "Вас исключил админ комнаты".into(),
+                                });
+                            }
+                            let snapshot = r.room_state_msg();
+                            r.broadcast(&snapshot);
+                            r.broadcast_standings();
+                        }
+                    }
+
+                    ClientMsg::HostSetTrack { track } => {
+                        if let Some(room) = &current_room {
+                            if let Err(err) = track.validate() {
+                                send_direct(&direct_tx, &ServerMsg::Error { message: err });
+                                continue;
+                            }
+                            let mut r = room.write().await;
+                            if r.host_id != driver_id {
+                                send_direct(&direct_tx, &ServerMsg::Error {
+                                    message: "only room host can set track".into(),
+                                });
+                                continue;
+                            }
+                            r.track = Some(track.clone());
+                            let snapshot = r.room_state_msg();
+                            r.broadcast(&snapshot);
+                            drop(r);
+
+                            // Save track asynchronously off the hot path
+                            let db = state.db.clone();
+                            tokio::spawn(async move {
+                                let _ = db.save_track(track).await;
+                            });
+                        }
+                    }
+
+                    ClientMsg::HostStartCountdown { delay_ms } => {
+                        if let Some(room) = &current_room {
+                            let delay = delay_ms.clamp(1_000, 15_000);
+                            let mut r = room.write().await;
+                            if r.host_id != driver_id {
+                                send_direct(&direct_tx, &ServerMsg::Error {
+                                    message: "only room host can start countdown".into(),
+                                });
+                                continue;
+                            }
+                            r.phase = RoomPhase::Countdown;
+                            for d in r.drivers.values_mut() {
+                                d.reset_for_race();
+                            }
+                            let step = delay / 5;
+                            let seq = [step, step * 2, step * 3, step * 4, delay];
+                            r.broadcast(&ServerMsg::CountdownStart {
+                                start_in_ms: delay,
+                                lights_sequence_ms: seq,
+                            });
+                            let snapshot = r.room_state_msg();
+                            r.broadcast(&snapshot);
+                            drop(r);
+
+                            // Transition phase to Racing after countdown finishes
+                            let room_clone = room.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+                                let mut r = room_clone.write().await;
+                                if r.phase == RoomPhase::Countdown {
+                                    r.phase = RoomPhase::Racing;
+                                    let snapshot = r.room_state_msg();
+                                    r.broadcast(&snapshot);
+                                }
+                            });
+                        }
+                    }
+
+                    ClientMsg::HostResetRace => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            if r.host_id != driver_id {
+                                send_direct(&direct_tx, &ServerMsg::Error {
+                                    message: "только админ комнаты может сбросить заезд".into(),
+                                });
+                                continue;
+                            }
+                            r.phase = RoomPhase::Lobby;
+                            for d in r.drivers.values_mut() {
+                                d.reset_for_race();
+                                d.ready = false;
+                                d.status = DriverStatus::Lobby;
+                            }
+                            r.broadcast(&ServerMsg::RaceReset);
+                            let snapshot = r.room_state_msg();
+                            r.broadcast(&snapshot);
+                            r.broadcast_standings();
+                        }
+                    }
+
+                    ClientMsg::Progress { lap, gate_idx, dist_to_next_m, speed_kph } => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            if let Some(d) = r.drivers.get_mut(&driver_id) {
+                                if d.status == DriverStatus::Running || d.status == DriverStatus::Ready {
+                                    d.status = DriverStatus::Running;
+                                    d.lap = lap;
+                                    d.gate_idx = gate_idx;
+                                    d.dist_to_next_m = dist_to_next_m;
+                                    d.speed_kph = speed_kph;
+                                }
+                            }
+                        }
+                    }
+
+                    ClientMsg::GateCrossed { lap, gate_idx, race_time_ms, split_ms, speed_kph, gear } => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            let gate_name = r
+                                .track
+                                .as_ref()
+                                .and_then(|t| t.gates.get(gate_idx as usize))
+                                .map(|g| g.name.clone())
+                                .unwrap_or_else(|| format!("Gate {}", gate_idx));
+                            let mut driver_name = String::new();
+                            if let Some(d) = r.drivers.get_mut(&driver_id) {
+                                driver_name = d.name.clone();
+                                d.status = DriverStatus::Running;
+                                d.lap = lap;
+                                d.gate_idx = gate_idx;
+                                d.speed_kph = speed_kph;
+                                d.gate_times.insert((lap, gate_idx), race_time_ms);
+                                d.last_crossed_key = Some((lap, gate_idx));
+                                if gate_idx == 0 && split_ms > 0 {
+                                    d.last_lap_ms = Some(split_ms);
+                                    if d.valid && d.best_lap_ms.map(|b| split_ms < b).unwrap_or(true) {
+                                        d.best_lap_ms = Some(split_ms);
+                                    }
+                                }
+                            }
+                            if !driver_name.is_empty() {
+                                r.broadcast(&ServerMsg::GateSplit {
+                                    record: draggy_core::GateSplitRecord {
+                                        driver_id: driver_id.clone(),
+                                        driver_name,
+                                        lap,
+                                        gate_idx,
+                                        gate_name,
+                                        race_time_ms,
+                                        split_ms,
+                                        speed_kph,
+                                        gear,
+                                    },
+                                });
+                            }
+                            r.broadcast_standings();
+                        }
+                    }
+
+                    ClientMsg::RaceFinished { total_ms, best_lap_ms, drag_metrics, valid } => {
+                        if let Some(room) = &current_room {
+                            let mut finalize_payload = None;
+                            {
+                                let mut r = room.write().await;
+                                if let Some(d) = r.drivers.get_mut(&driver_id) {
+                                    d.status = DriverStatus::Finished;
+                                    d.total_ms = Some(total_ms);
+                                    if best_lap_ms.is_some() {
+                                        d.best_lap_ms = best_lap_ms;
+                                    }
+                                    d.drag_metrics = drag_metrics;
+                                    d.valid = d.valid && valid;
+                                }
+                                r.broadcast_standings();
+
+                                if r.all_finished() {
+                                    r.phase = RoomPhase::Finished;
+                                    let results = r.final_results();
+                                    r.broadcast(&ServerMsg::FinalResults {
+                                        results: results.clone(),
+                                    });
+                                    let snapshot = r.room_state_msg();
+                                    r.broadcast(&snapshot);
+
+                                    let (track_id, track_name) = r
+                                        .track
+                                        .as_ref()
+                                        .map(|t| (t.id.clone(), t.name.clone()))
+                                        .unwrap_or_else(|| ("unknown".into(), "Unnamed Track".into()));
+                                    finalize_payload = Some((r.room_code.clone(), track_id, track_name, results));
+                                }
+                            }
+
+                            if let Some((room_code, track_id, track_name, results)) = finalize_payload {
+                                let db = state.db.clone();
+                                let webhook = state.discord_webhook.clone();
+                                tokio::spawn(async move {
+                                    let _ = db
+                                        .save_race_results(
+                                            room_code.clone(),
+                                            track_id,
+                                            track_name.clone(),
+                                            results.clone(),
+                                        )
+                                        .await;
+                                    if let Some(url) = webhook {
+                                        let _ = post_results_to_discord(&url, &track_name, &room_code, &results).await;
+                                    }
+                                });
+                            }
+                        }
+                    }
+
+                    ClientMsg::Violation { kind, lap, details } => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            if let Some(d) = r.drivers.get_mut(&driver_id) {
+                                d.valid = false;
+                                let reason = format!("{:?} (круг {}): {}", kind, lap, details);
+                                if !d.invalid_reasons.contains(&reason) {
+                                    d.invalid_reasons.push(reason);
+                                }
+                                if matches!(kind, ViolationKind::TeleportOrF7 | ViolationKind::TruckSwapped) {
+                                    d.status = DriverStatus::Dsq;
+                                }
+                            }
+                            r.broadcast_standings();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(room) = current_room {
+        leave_room(&room, &driver_id).await;
+    }
+}
+
+async fn leave_room(room: &Arc<RwLock<RoomState>>, driver_id: &str) {
+    let mut r = room.write().await;
+    r.drivers.remove(driver_id);
+    r.direct_senders.remove(driver_id);
+    if r.host_id == driver_id {
+        if let Some(next_host) = r.drivers.keys().next().cloned() {
+            r.host_id = next_host;
+        }
+    }
+    let snapshot = r.room_state_msg();
+    r.broadcast(&snapshot);
+}
+
+fn send_direct(tx: &tokio::sync::mpsc::UnboundedSender<String>, msg: &ServerMsg) {
+    if let Ok(json) = serde_json::to_string(msg) {
+        let _ = tx.send(json);
+    }
+}

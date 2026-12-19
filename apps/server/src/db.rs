@@ -1,0 +1,118 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use draggy_core::{FinalEntry, TrackConfig};
+use rusqlite::{Connection, params};
+
+#[derive(Clone)]
+pub struct Database {
+    path: Arc<PathBuf>,
+}
+
+impl Database {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, rusqlite::Error> {
+        let path_buf = path.as_ref().to_path_buf();
+        if let Some(parent) = path_buf.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        let conn = Connection::open(&path_buf)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS tracks (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 game TEXT NOT NULL,
+                 mode TEXT NOT NULL,
+                 config_json TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS race_results (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 room_code TEXT NOT NULL,
+                 track_id TEXT NOT NULL,
+                 track_name TEXT NOT NULL,
+                 finished_at TEXT NOT NULL,
+                 results_json TEXT NOT NULL
+             );",
+        )?;
+        Ok(Self {
+            path: Arc::new(path_buf),
+        })
+    }
+
+    pub async fn save_track(&self, track: TrackConfig) -> Result<(), String> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::open(&*path).map_err(|e| e.to_string())?;
+            let json = serde_json::to_string(&track).map_err(|e| e.to_string())?;
+            let now = chrono::Utc::now().to_rfc3339();
+            let game = serde_json::to_string(&track.game).unwrap_or_default();
+            let mode = serde_json::to_string(&track.mode).unwrap_or_default();
+            conn.execute(
+                "INSERT INTO tracks (id, name, game, mode, config_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   game = excluded.game,
+                   mode = excluded.mode,
+                   config_json = excluded.config_json,
+                   updated_at = excluded.updated_at",
+                params![track.id, track.name, game, mode, json, now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    pub async fn list_tracks(&self) -> Result<Vec<TrackConfig>, String> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::open(&*path).map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare("SELECT config_json FROM tracks ORDER BY updated_at DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            let mut tracks = Vec::new();
+            for row in rows.flatten() {
+                if let Ok(cfg) = serde_json::from_str::<TrackConfig>(&row) {
+                    tracks.push(cfg);
+                }
+            }
+            Ok(tracks)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    pub async fn save_race_results(
+        &self,
+        room_code: String,
+        track_id: String,
+        track_name: String,
+        results: Vec<FinalEntry>,
+    ) -> Result<(), String> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::open(&*path).map_err(|e| e.to_string())?;
+            let json = serde_json::to_string(&results).map_err(|e| e.to_string())?;
+            let now = chrono::Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO race_results (room_code, track_id, track_name, finished_at, results_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![room_code, track_id, track_name, now, json],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}

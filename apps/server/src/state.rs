@@ -1,0 +1,132 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use draggy_core::{DriverInfo, DriverStatus, RoomPhase, ServerMsg, TrackConfig};
+use tokio::sync::{RwLock, broadcast, mpsc};
+
+use crate::db::Database;
+use crate::timing::{DriverLiveState, compute_final_results, compute_standings};
+
+pub struct RoomState {
+    pub room_code: String,
+    pub host_id: String,
+    pub password: Option<String>,
+    pub track: Option<TrackConfig>,
+    pub phase: RoomPhase,
+    pub drivers: HashMap<String, DriverLiveState>,
+    pub direct_senders: HashMap<String, mpsc::UnboundedSender<String>>,
+    pub tick: u64,
+    pub tx: broadcast::Sender<Arc<String>>,
+}
+
+impl RoomState {
+    pub fn new(room_code: String, host_id: String) -> Self {
+        let (tx, _) = broadcast::channel(256);
+        Self {
+            room_code,
+            host_id,
+            password: None,
+            track: None,
+            phase: RoomPhase::Lobby,
+            drivers: HashMap::new(),
+            direct_senders: HashMap::new(),
+            tick: 0,
+            tx,
+        }
+    }
+
+    pub fn broadcast(&self, msg: &ServerMsg) {
+        if let Ok(json) = serde_json::to_string(msg) {
+            let _ = self.tx.send(Arc::new(json));
+        }
+    }
+
+    pub fn room_state_msg(&self) -> ServerMsg {
+        let mut drivers: Vec<DriverInfo> = self
+            .drivers
+            .values()
+            .map(|d| DriverInfo {
+                driver_id: d.driver_id.clone(),
+                name: d.name.clone(),
+                truck_label: d.truck_label.clone(),
+                ready: d.ready,
+                status: d.status,
+                spectator: d.spectator,
+            })
+            .collect();
+        drivers.sort_by(|a, b| a.name.cmp(&b.name));
+
+        ServerMsg::RoomState {
+            room_code: self.room_code.clone(),
+            host_id: self.host_id.clone(),
+            track: self.track.clone(),
+            drivers,
+            phase: self.phase,
+            has_password: self.password.is_some(),
+        }
+    }
+
+    pub fn broadcast_standings(&mut self) {
+        self.tick += 1;
+        let refs: Vec<&DriverLiveState> = self.drivers.values().collect();
+        let entries = compute_standings(&refs);
+        self.broadcast(&ServerMsg::LiveStandings {
+            tick: self.tick,
+            entries,
+        });
+    }
+
+    pub fn all_finished(&self) -> bool {
+        let racers: Vec<_> = self.drivers.values().filter(|d| !d.spectator).collect();
+        !racers.is_empty()
+            && racers.iter().all(|d| {
+                matches!(
+                    d.status,
+                    DriverStatus::Finished | DriverStatus::Dnf | DriverStatus::Dsq
+                )
+            })
+    }
+
+    pub fn final_results(&self) -> Vec<draggy_core::FinalEntry> {
+        let refs: Vec<&DriverLiveState> = self.drivers.values().collect();
+        compute_final_results(&refs)
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub rooms: Arc<RwLock<HashMap<String, Arc<RwLock<RoomState>>>>>,
+    pub db: Database,
+    pub discord_webhook: Option<String>,
+}
+
+impl AppState {
+    pub fn new(db: Database, discord_webhook: Option<String>) -> Self {
+        Self {
+            rooms: Arc::new(RwLock::new(HashMap::new())),
+            db,
+            discord_webhook,
+        }
+    }
+
+    pub async fn get_or_create_room(
+        &self,
+        room_code: &str,
+        creator_id: &str,
+    ) -> Arc<RwLock<RoomState>> {
+        let code = room_code.trim().to_uppercase();
+        let mut rooms = self.rooms.write().await;
+        rooms
+            .entry(code.clone())
+            .or_insert_with(|| Arc::new(RwLock::new(RoomState::new(code, creator_id.to_string()))))
+            .clone()
+    }
+}
+
+pub fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}

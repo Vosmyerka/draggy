@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "ats-demo-drag-402m",
+  "name": "Demo 1/4 Mile Drag Strip (402m)",
+  "game": "ATS",
+  "mode": "drag",
+  "laps": 1,
+  "start_type": "auto_rollout",
+  "start_zone": {
+    "center": { "x": 0.0, "z": 0.0 },
+    "radius_m": 15.0,
+    "trigger_speed_mps": 0.1
+  },
+  "gates": [
+    {
+      "index": 0,
+      "kind": "finish",
+      "name": "Finish (402.3m)",
+      "a": { "x": 402.336, "z": -15.0 },
+      "b": { "x": 402.336, "z": 15.0 },
+      "normal": { "x": 1.0, "z": 0.0 }
+    }
+  ],
+  "regulations": {
+    "require_trailer": false,
+    "min_cargo_mass_kg": null,
+    "max_cargo_mass_kg": null,
+    "max_damage_pct": 100.0,
+    "allow_f7_repair": false,
+    "teleport_threshold_m": 35.0
+  }
+}

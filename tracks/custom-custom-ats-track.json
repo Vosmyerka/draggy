@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "custom-custom-ats-track",
+  "name": "Custom ATS Track",
+  "game": "ATS",
+  "mode": "circuit",
+  "laps": 3,
+  "start_type": "rolling",
+  "start_zone": null,
+  "gates": [
+    {
+      "index": 0,
+      "kind": "start_finish",
+      "name": "Start / Finish",
+      "a": {
+        "x": -82740.37580569497,
+        "z": 3601.0134704777133
+      },
+      "b": {
+        "x": -82724.99638668784,
+        "z": 3626.771449261056
+      },
+      "normal": {
+        "x": 0.8585992927780822,
+        "z": -0.5126473002376752
+      }
+    },
+    {
+      "index": 1,
+      "kind": "sector",
+      "name": "Sector 1",
+      "a": {
+        "x": -83041.77737233281,
+        "z": 3235.9400076623765
+      },
+      "b": {
+        "x": -83062.94622996211,
+        "z": 3214.6825509313735
+      },
+      "normal": {
+        "x": -0.7085818910334324,
+        "z": 0.7056285876433047
+      }
+    }
+  ],
+  "regulations": {
+    "require_trailer": false,
+    "min_cargo_mass_kg": null,
+    "max_cargo_mass_kg": null,
+    "max_damage_pct": 100.0,
+    "allow_f7_repair": false,
+    "teleport_threshold_m": 35.0
+  }
+}

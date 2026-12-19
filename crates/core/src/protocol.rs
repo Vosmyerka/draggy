@@ -1,0 +1,209 @@
+use serde::{Deserialize, Serialize};
+
+use crate::track::TrackConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomPhase {
+    Lobby,
+    Countdown,
+    Racing,
+    Finished,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverStatus {
+    Lobby,
+    Ready,
+    Running,
+    Finished,
+    Dnf,
+    Dsq,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViolationKind {
+    FalseStart,
+    TeleportOrF7,
+    ShortcutMissedGate,
+    CargoRegulation,
+    TruckSwapped,
+    ExcessiveDamage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DragMetrics {
+    pub total_ms: u64,
+    pub reaction_ms: Option<u64>,
+    pub zero_to_100_kph_ms: Option<u64>,
+    pub zero_to_60_mph_ms: Option<u64>,
+    pub quarter_mile_ms: Option<u64>,
+    pub quarter_mile_trap_kph: Option<f32>,
+    pub max_speed_kph: f32,
+    pub elevation_delta_m: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DriverInfo {
+    pub driver_id: String,
+    pub name: String,
+    pub truck_label: String,
+    pub ready: bool,
+    pub status: DriverStatus,
+    #[serde(default)]
+    pub spectator: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StandingEntry {
+    pub position: u16,
+    pub driver_id: String,
+    pub name: String,
+    pub status: DriverStatus,
+    pub lap: u16,
+    pub gate_idx: u16,
+    pub dist_to_next_m: f32,
+    pub speed_kph: f32,
+    pub gap_to_leader_ms: Option<i64>,
+    pub interval_ms: Option<i64>,
+    pub last_lap_ms: Option<u64>,
+    pub best_lap_ms: Option<u64>,
+    pub valid: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateSplitRecord {
+    pub driver_id: String,
+    pub driver_name: String,
+    pub lap: u16,
+    pub gate_idx: u16,
+    pub gate_name: String,
+    pub race_time_ms: u64,
+    pub split_ms: u64,
+    pub speed_kph: f32,
+    pub gear: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinalEntry {
+    pub position: u16,
+    pub driver_id: String,
+    pub name: String,
+    pub status: DriverStatus,
+    pub total_ms: Option<u64>,
+    pub best_lap_ms: Option<u64>,
+    pub drag_metrics: Option<DragMetrics>,
+    pub valid: bool,
+    #[serde(default)]
+    pub invalid_reasons: Vec<String>,
+}
+
+/// Messages sent from Desktop Client -> Live Timing Server over WebSocket.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    Ping {
+        client_t_ms: u64,
+    },
+    JoinRoom {
+        room_code: String,
+        driver_name: String,
+        truck_label: String,
+        #[serde(default)]
+        password: Option<String>,
+    },
+    SetReady {
+        ready: bool,
+    },
+    SetSpectator {
+        spectator: bool,
+    },
+    HostSetTrack {
+        track: TrackConfig,
+    },
+    HostStartCountdown {
+        /// Total delay until green light in milliseconds (typically 5000 ms).
+        delay_ms: u32,
+    },
+    HostResetRace,
+    HostTransferAdmin {
+        target_driver_id: String,
+    },
+    HostKickDriver {
+        target_driver_id: String,
+    },
+    /// Periodic low-cost progress update (3-4 Hz).
+    Progress {
+        lap: u16,
+        gate_idx: u16,
+        dist_to_next_m: f32,
+        speed_kph: f32,
+    },
+    /// Sent immediately upon interpolated gate crossing.
+    GateCrossed {
+        lap: u16,
+        gate_idx: u16,
+        race_time_ms: u64,
+        split_ms: u64,
+        speed_kph: f32,
+        #[serde(default)]
+        gear: i32,
+    },
+    RaceFinished {
+        total_ms: u64,
+        best_lap_ms: Option<u64>,
+        drag_metrics: Option<DragMetrics>,
+        valid: bool,
+    },
+    Violation {
+        kind: ViolationKind,
+        lap: u16,
+        details: String,
+    },
+}
+
+/// Messages broadcast from Live Timing Server -> Desktop Clients over WebSocket.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Pong {
+        client_t_ms: u64,
+        server_t_ms: u64,
+    },
+    Welcome {
+        driver_id: String,
+        is_host: bool,
+    },
+    RoomState {
+        room_code: String,
+        host_id: String,
+        track: Option<TrackConfig>,
+        drivers: Vec<DriverInfo>,
+        phase: RoomPhase,
+        #[serde(default)]
+        has_password: bool,
+    },
+    Kicked {
+        reason: String,
+    },
+    CountdownStart {
+        start_in_ms: u32,
+        lights_sequence_ms: [u32; 5],
+    },
+    RaceReset,
+    LiveStandings {
+        tick: u64,
+        entries: Vec<StandingEntry>,
+    },
+    GateSplit {
+        record: GateSplitRecord,
+    },
+    FinalResults {
+        results: Vec<FinalEntry>,
+    },
+    Error {
+        message: String,
+    },
+}

@@ -1,0 +1,896 @@
+use std::collections::VecDeque;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use draggy_core::mock::{MockCircuitGenerator, MockDragGenerator};
+use draggy_core::scs_shm::ScsSharedMemorySource;
+use draggy_core::{
+    CircuitEngine, CircuitEvent, ClientMsg, DragEngine, DragEvent, DragMetrics, DriverInfo,
+    DriverStatus, FinalEntry, GameKind, Gate2D, GateKind, GateSplitRecord, RaceMode, Regulations,
+    RoomPhase, ServerMsg, StandingEntry, StartType, StartZone, TelemetrySnapshot, TelemetrySource,
+    TrackConfig, TrackRecorder, Vec2,
+};
+use draggy_server::ServerHandle;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    /// "auto" (ATS->MPH, ETS2->KM/H) | "kph" | "mph"
+    pub speed_unit: String,
+    pub vps_server_url: String,
+    pub driver_name: String,
+    pub truck_label: String,
+    pub room_code: String,
+    #[serde(default)]
+    pub github_repo: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            speed_unit: "auto".into(),
+            vps_server_url: "ws://127.0.0.1:7878/ws".into(),
+            driver_name: "Racer".into(),
+            truck_label: "Kenworth W900".into(),
+            room_code: "DRAG01".into(),
+            github_repo: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetRect {
+    pub x: f32,
+    pub y: f32,
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HudWidgetLayout {
+    pub speedometer: WidgetRect,
+    pub minimap: WidgetRect,
+    pub standings: WidgetRect,
+    pub lights: WidgetRect,
+}
+
+impl Default for HudWidgetLayout {
+    fn default() -> Self {
+        Self {
+            speedometer: WidgetRect { x: 1020.0, y: 540.0, visible: true },
+            minimap: WidgetRect { x: 850.0, y: 550.0, visible: true },
+            standings: WidgetRect { x: 24.0, y: 24.0, visible: true },
+            lights: WidgetRect { x: 520.0, y: 32.0, visible: true },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HudSnapshot {
+    pub connected_telemetry: bool,
+    pub source_name: String,
+    pub game: String,
+    pub speed_kph: f32,
+    pub rpm: f32,
+    pub rpm_max: f32,
+    pub gear: i32,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub pos_z: f64,
+    pub heading_rad: f32,
+    pub cargo_mass_kg: f32,
+    pub wear_pct: f32,
+    pub race_state: String,
+    pub elapsed_ms: u64,
+    pub current_lap: u16,
+    pub total_laps: u16,
+    pub best_lap_ms: Option<u64>,
+    pub last_sector_ms: Option<u64>,
+    pub last_sector_pb: bool,
+    pub drag_metrics: Option<DragMetrics>,
+    /// 0 = hidden, 1..5 = red lights, 6 = GREEN!
+    pub lights_active: u8,
+    pub false_start: bool,
+    pub last_violation: Option<String>,
+    pub standings: Vec<StandingEntry>,
+    pub room_code: Option<String>,
+    pub room_phase: String,
+    pub room_has_password: bool,
+    pub host_id: Option<String>,
+    pub my_driver_id: Option<String>,
+    pub is_host: bool,
+    pub spectator_mode: bool,
+    pub speed_unit: String,
+    pub kicked_message: Option<String>,
+    pub drivers: Vec<DriverInfo>,
+    pub track_name: Option<String>,
+    pub track_mode: Option<String>,
+    pub overlay_edit_mode: bool,
+    pub rtt_ms: u64,
+    pub recorder_active: bool,
+    pub recorder_gate_count: usize,
+    pub map_gates: Vec<Gate2D>,
+    pub map_start_zone: Option<StartZone>,
+    pub gate_splits: Vec<GateSplitRecord>,
+    pub final_results: Vec<FinalEntry>,
+    pub widget_layout: HudWidgetLayout,
+}
+
+impl Default for HudSnapshot {
+    fn default() -> Self {
+        Self {
+            connected_telemetry: false,
+            source_name: "SCS Shared Memory".into(),
+            game: "UNKNOWN".into(),
+            speed_kph: 0.0,
+            rpm: 0.0,
+            rpm_max: 2200.0,
+            gear: 0,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            pos_z: 0.0,
+            heading_rad: 0.0,
+            cargo_mass_kg: 0.0,
+            wear_pct: 0.0,
+            race_state: "idle".into(),
+            elapsed_ms: 0,
+            current_lap: 0,
+            total_laps: 1,
+            best_lap_ms: None,
+            last_sector_ms: None,
+            last_sector_pb: false,
+            drag_metrics: None,
+            lights_active: 0,
+            false_start: false,
+            last_violation: None,
+            standings: Vec::new(),
+            room_code: None,
+            room_phase: "lobby".into(),
+            room_has_password: false,
+            host_id: None,
+            my_driver_id: None,
+            is_host: false,
+            spectator_mode: false,
+            speed_unit: "auto".into(),
+            kicked_message: None,
+            drivers: Vec::new(),
+            track_name: None,
+            track_mode: None,
+            overlay_edit_mode: false,
+            rtt_ms: 0,
+            recorder_active: false,
+            recorder_gate_count: 0,
+            map_gates: Vec::new(),
+            map_start_zone: None,
+            gate_splits: Vec::new(),
+            final_results: Vec::new(),
+            widget_layout: HudWidgetLayout::default(),
+        }
+    }
+}
+
+pub enum ActiveEngine {
+    None,
+    Drag(DragEngine),
+    Circuit(CircuitEngine),
+}
+
+pub struct CountdownVisual {
+    pub started_at: Instant,
+    pub green_at: Instant,
+    pub seq_ms: [u32; 5],
+}
+
+pub enum TelemetrySourceChoice {
+    Scs,
+    MockDrag,
+    MockCircuit,
+}
+
+pub struct ClientRuntime {
+    pub epoch: Instant,
+    pub hud: HudSnapshot,
+    pub latest_snap: TelemetrySnapshot,
+    pub active_track: Option<TrackConfig>,
+    pub engine: ActiveEngine,
+    pub countdown: Option<CountdownVisual>,
+    pub recorder: Option<TrackRecorder>,
+    pub pending_source: Option<TelemetrySourceChoice>,
+    pub hud_channels: Vec<Channel<HudSnapshot>>,
+    pub ws_out_tx: Option<mpsc::UnboundedSender<ClientMsg>>,
+    pub ws_abort: Option<tokio::task::JoinHandle<()>>,
+    pub local_server: Option<ServerHandle>,
+    pub overlay_visible: bool,
+    pub logs: VecDeque<String>,
+    pub local_driver_name: String,
+    pub local_invalid_reasons: Vec<String>,
+}
+
+impl ClientRuntime {
+    pub fn new() -> Self {
+        let mut rt = Self {
+            epoch: Instant::now(),
+            hud: HudSnapshot::default(),
+            latest_snap: TelemetrySnapshot::default(),
+            active_track: None,
+            engine: ActiveEngine::None,
+            countdown: None,
+            recorder: None,
+            pending_source: None,
+            hud_channels: Vec::new(),
+            ws_out_tx: None,
+            ws_abort: None,
+            local_server: None,
+            overlay_visible: true,
+            logs: VecDeque::with_capacity(400),
+            local_driver_name: "Racer".into(),
+            local_invalid_reasons: Vec::new(),
+        };
+        rt.log("INFO", "DRAGGY клиент запущен");
+        rt
+    }
+
+    pub fn log(&mut self, level: &str, msg: impl AsRef<str>) {
+        let ts = chrono::Local::now().format("%H:%M:%S%.3f");
+        let line = format!("[{}] [{}] {}", ts, level, msg.as_ref());
+        if self.logs.len() >= 400 {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(line.clone());
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open("draggy.log") {
+            let _ = writeln!(f, "{}", line);
+        }
+    }
+
+    pub fn set_track(&mut self, track: TrackConfig) {
+        self.hud.track_name = Some(track.name.clone());
+        self.hud.track_mode = Some(match track.mode {
+            RaceMode::Drag => "drag".into(),
+            RaceMode::Circuit => "circuit".into(),
+        });
+        self.hud.total_laps = track.laps;
+        self.hud.drag_metrics = None;
+        self.hud.best_lap_ms = None;
+        self.hud.last_sector_ms = None;
+        self.hud.false_start = false;
+        self.hud.last_violation = None;
+        self.hud.elapsed_ms = 0;
+        self.hud.current_lap = 0;
+        self.hud.lights_active = 0;
+        self.countdown = None;
+        self.local_invalid_reasons.clear();
+        self.hud.map_gates = track.gates.clone();
+        self.hud.map_start_zone = track.start_zone.clone();
+        self.hud.gate_splits.clear();
+        self.hud.final_results.clear();
+
+        self.engine = match track.mode {
+            RaceMode::Drag => ActiveEngine::Drag(DragEngine::new(track.clone())),
+            RaceMode::Circuit => ActiveEngine::Circuit(CircuitEngine::new(track.clone())),
+        };
+        self.active_track = Some(track);
+    }
+
+    pub fn arm_countdown(&mut self, start_in_ms: u32, seq_ms: [u32; 5]) {
+        // Compensate for network RTT/2
+        let half_rtt_ms = self.hud.rtt_ms / 2;
+        let adjusted_ms = (start_in_ms as u64).saturating_sub(half_rtt_ms);
+        let now = Instant::now();
+        let green_at = now + Duration::from_millis(adjusted_ms);
+        let green_mono_ns = self.epoch.elapsed().as_nanos() as u64 + adjusted_ms * 1_000_000;
+
+        self.hud.false_start = false;
+        self.hud.last_violation = None;
+        self.hud.drag_metrics = None;
+        self.hud.gate_splits.clear();
+        self.hud.final_results.clear();
+        self.local_invalid_reasons.clear();
+
+        match &mut self.engine {
+            ActiveEngine::Drag(e) => e.arm_countdown(green_mono_ns),
+            ActiveEngine::Circuit(e) => e.arm_countdown(green_mono_ns),
+            ActiveEngine::None => {}
+        }
+        self.countdown = Some(CountdownVisual {
+            started_at: now,
+            green_at,
+            seq_ms,
+        });
+    }
+
+    pub fn send_ws(&self, msg: ClientMsg) {
+        if let Some(tx) = &self.ws_out_tx {
+            let _ = tx.send(msg);
+        }
+    }
+
+    pub fn push_hud(&mut self) {
+        let snapshot = self.hud.clone();
+        self.hud_channels.retain(|ch| ch.send(snapshot.clone()).is_ok());
+    }
+}
+
+/// Spawn the dedicated 120 Hz telemetry OS thread (zero Tokio overhead, minimal CPU).
+pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
+    std::thread::Builder::new()
+        .name("draggy-telemetry-120hz".into())
+        .spawn(move || {
+            let epoch = { runtime.lock().unwrap().epoch };
+            let mut source: Box<dyn TelemetrySource> = Box::new(ScsSharedMemorySource::new(epoch));
+            let tick_duration = Duration::from_micros(8_333); // 120 Hz
+            let mut tick_count: u64 = 0;
+
+            loop {
+                let tick_start = Instant::now();
+                tick_count += 1;
+
+                // Check if user switched source (Real SCS / Mock Drag / Mock Circuit)
+                {
+                    let mut rt = runtime.lock().unwrap();
+                    if let Some(choice) = rt.pending_source.take() {
+                        source = match choice {
+                            TelemetrySourceChoice::Scs => {
+                                Box::new(ScsSharedMemorySource::new(rt.epoch))
+                            }
+                            TelemetrySourceChoice::MockDrag => {
+                                let mut m = MockDragGenerator::new(120, 4.0, 50.0)
+                                    .with_elevation_slope(0.015);
+                                m.start_delay_frames = 30;
+                                Box::new(m)
+                            }
+                            TelemetrySourceChoice::MockCircuit => Box::new(
+                                MockCircuitGenerator::new(Vec2::new(0.0, 0.0), 200.0, 40.0, 120),
+                            ),
+                        };
+                        rt.hud.source_name = source.source_name().into();
+                    }
+                }
+
+                let sample = source.sample();
+                let mut force_push = false;
+
+                {
+                    let mut guard = runtime.lock().unwrap();
+                    let rt = &mut *guard;
+                    // Update countdown lights visual state
+                    let mut clear_countdown = false;
+                    if let Some(cd) = &rt.countdown {
+                        let elapsed_ms = cd.started_at.elapsed().as_millis() as u32;
+                        let now = Instant::now();
+                        let new_lights = if now >= cd.green_at {
+                            if now.duration_since(cd.green_at) > Duration::from_secs(2) {
+                                0
+                            } else {
+                                6 // GREEN
+                            }
+                        } else {
+                            let mut count = 0u8;
+                            for &t in &cd.seq_ms {
+                                if elapsed_ms >= t {
+                                    count += 1;
+                                }
+                            }
+                            count.max(1).min(5)
+                        };
+                        if new_lights != rt.hud.lights_active {
+                            rt.hud.lights_active = new_lights;
+                            force_push = true;
+                        }
+                        if new_lights == 0 && now > cd.green_at {
+                            clear_countdown = true;
+                        }
+                    }
+                    if clear_countdown {
+                        rt.countdown = None;
+                    }
+
+                    match sample {
+                        Ok(snap) => {
+                            rt.latest_snap = snap;
+                            rt.hud.connected_telemetry = snap.sdk_active;
+                            rt.hud.game = format!("{:?}", snap.game).to_uppercase();
+                            rt.hud.speed_kph = snap.speed_kph();
+                            rt.hud.rpm = snap.rpm;
+                            rt.hud.rpm_max = snap.rpm_max.max(1000.0);
+                            rt.hud.gear = snap.gear;
+                            rt.hud.pos_x = snap.pos_x;
+                            rt.hud.pos_y = snap.pos_y;
+                            rt.hud.pos_z = snap.pos_z;
+                            rt.hud.heading_rad = snap.heading_rad;
+                            rt.hud.cargo_mass_kg = snap.cargo_mass_kg;
+                            rt.hud.wear_pct = snap.wear_max * 100.0;
+
+                            // Feed active race engine (skip if in Spectator / Judge mode)
+                            let mut ws_msgs: Vec<ClientMsg> = Vec::new();
+                            let mut log_warnings: Vec<String> = Vec::new();
+                            if !rt.hud.spectator_mode {
+                            match &mut rt.engine {
+                                ActiveEngine::Drag(eng) => {
+                                    let events = eng.update(&snap);
+                                    rt.hud.race_state = format!("{:?}", eng.state()).to_lowercase();
+                                    rt.hud.elapsed_ms = eng.elapsed_ms(snap.t_mono_ns);
+                                    for ev in events {
+                                        force_push = true;
+                                        match ev {
+                                            DragEvent::FalseStart { .. } => {
+                                                rt.hud.false_start = true;
+                                            }
+                                            DragEvent::GateCrossed {
+                                                gate_idx,
+                                                race_time_ms,
+                                                split_ms,
+                                                speed_kph,
+                                                gear,
+                                            } => {
+                                                if rt.ws_out_tx.is_none() {
+                                                    let gate_name = rt
+                                                        .active_track
+                                                        .as_ref()
+                                                        .and_then(|t| t.gates.get(gate_idx as usize))
+                                                        .map(|g| g.name.clone())
+                                                        .unwrap_or_else(|| format!("Gate {}", gate_idx));
+                                                    rt.hud.gate_splits.push(GateSplitRecord {
+                                                        driver_id: "local".into(),
+                                                        driver_name: rt.local_driver_name.clone(),
+                                                        lap: 1,
+                                                        gate_idx,
+                                                        gate_name,
+                                                        race_time_ms,
+                                                        split_ms,
+                                                        speed_kph,
+                                                        gear,
+                                                    });
+                                                }
+                                                ws_msgs.push(ClientMsg::GateCrossed {
+                                                    lap: 1,
+                                                    gate_idx,
+                                                    race_time_ms,
+                                                    split_ms,
+                                                    speed_kph,
+                                                    gear,
+                                                });
+                                            }
+                                            DragEvent::Finished { metrics, valid } => {
+                                                rt.hud.drag_metrics = Some(metrics.clone());
+                                                if !valid {
+                                                    let reasons = if rt.local_invalid_reasons.is_empty() {
+                                                        "неизвестная причина".into()
+                                                    } else {
+                                                        rt.local_invalid_reasons.join("; ")
+                                                    };
+                                                    log_warnings.push(format!(
+                                                        "Drag завершён как НЕВАЛИД. Причина: {}",
+                                                        reasons
+                                                    ));
+                                                }
+                                                if rt.ws_out_tx.is_none() {
+                                                    rt.hud.final_results = vec![FinalEntry {
+                                                        position: 1,
+                                                        driver_id: "local".into(),
+                                                        name: rt.local_driver_name.clone(),
+                                                        status: DriverStatus::Finished,
+                                                        total_ms: Some(metrics.total_ms),
+                                                        best_lap_ms: None,
+                                                        drag_metrics: Some(metrics.clone()),
+                                                        valid,
+                                                        invalid_reasons: rt.local_invalid_reasons.clone(),
+                                                    }];
+                                                }
+                                                ws_msgs.push(ClientMsg::RaceFinished {
+                                                    total_ms: metrics.total_ms,
+                                                    best_lap_ms: None,
+                                                    drag_metrics: Some(metrics),
+                                                    valid,
+                                                });
+                                            }
+                                            DragEvent::Violation { kind, details } => {
+                                                let reason = format!("{:?}: {}", kind, details);
+                                                log_warnings.push(format!("НЕВАЛИД (Drag) — {}", reason));
+                                                if !rt.local_invalid_reasons.contains(&reason) {
+                                                    rt.local_invalid_reasons.push(reason);
+                                                }
+                                                rt.hud.last_violation = Some(details.clone());
+                                                ws_msgs.push(ClientMsg::Violation {
+                                                    kind,
+                                                    lap: 1,
+                                                    details,
+                                                });
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    // Periodic WS progress at ~4 Hz (every 30 ticks at 120 Hz)
+                                    if tick_count % 30 == 0 {
+                                        ws_msgs.push(ClientMsg::Progress {
+                                            lap: 1,
+                                            gate_idx: eng.next_gate_idx(),
+                                            dist_to_next_m: eng.dist_to_next_gate_m(&snap),
+                                            speed_kph: snap.speed_kph(),
+                                        });
+                                    }
+                                }
+                                ActiveEngine::Circuit(eng) => {
+                                    let events = eng.update(&snap);
+                                    rt.hud.race_state = format!("{:?}", eng.state()).to_lowercase();
+                                    rt.hud.elapsed_ms = eng.current_lap_elapsed_ms(snap.t_mono_ns);
+                                    rt.hud.current_lap = eng.current_lap();
+                                    rt.hud.best_lap_ms = eng.best_lap_ms();
+                                    for ev in events {
+                                        force_push = true;
+                                        match ev {
+                                            CircuitEvent::FalseStart { .. } => {
+                                                rt.hud.false_start = true;
+                                            }
+                                            CircuitEvent::GateCrossed {
+                                                lap,
+                                                gate_idx,
+                                                race_time_ms,
+                                                sector_ms,
+                                                is_best_sector,
+                                                speed_kph,
+                                                gear,
+                                            } => {
+                                                rt.hud.last_sector_ms = Some(sector_ms);
+                                                rt.hud.last_sector_pb = is_best_sector;
+                                                if rt.ws_out_tx.is_none() {
+                                                    let gate_name = rt
+                                                        .active_track
+                                                        .as_ref()
+                                                        .and_then(|t| t.gates.get(gate_idx as usize))
+                                                        .map(|g| g.name.clone())
+                                                        .unwrap_or_else(|| format!("Gate {}", gate_idx));
+                                                    rt.hud.gate_splits.push(GateSplitRecord {
+                                                        driver_id: "local".into(),
+                                                        driver_name: rt.local_driver_name.clone(),
+                                                        lap,
+                                                        gate_idx,
+                                                        gate_name,
+                                                        race_time_ms,
+                                                        split_ms: sector_ms,
+                                                        speed_kph,
+                                                        gear,
+                                                    });
+                                                }
+                                                ws_msgs.push(ClientMsg::GateCrossed {
+                                                    lap,
+                                                    gate_idx,
+                                                    race_time_ms,
+                                                    split_ms: sector_ms,
+                                                    speed_kph,
+                                                    gear,
+                                                });
+                                            }
+                                            CircuitEvent::RaceFinished {
+                                                total_ms,
+                                                best_lap_ms,
+                                                valid,
+                                            } => {
+                                                if !valid {
+                                                    let reasons = if rt.local_invalid_reasons.is_empty() {
+                                                        "неизвестная причина".into()
+                                                    } else {
+                                                        rt.local_invalid_reasons.join("; ")
+                                                    };
+                                                    log_warnings.push(format!(
+                                                        "Заезд завершён как НЕВАЛИД. Причина: {}",
+                                                        reasons
+                                                    ));
+                                                }
+                                                if rt.ws_out_tx.is_none() {
+                                                    rt.hud.final_results = vec![FinalEntry {
+                                                        position: 1,
+                                                        driver_id: "local".into(),
+                                                        name: rt.local_driver_name.clone(),
+                                                        status: DriverStatus::Finished,
+                                                        total_ms: Some(total_ms),
+                                                        best_lap_ms,
+                                                        drag_metrics: None,
+                                                        valid,
+                                                        invalid_reasons: rt.local_invalid_reasons.clone(),
+                                                    }];
+                                                }
+                                                ws_msgs.push(ClientMsg::RaceFinished {
+                                                    total_ms,
+                                                    best_lap_ms,
+                                                    drag_metrics: None,
+                                                    valid,
+                                                });
+                                            }
+                                            CircuitEvent::Violation { kind, lap, details } => {
+                                                let reason = format!("{:?} (круг {}): {}", kind, lap, details);
+                                                log_warnings.push(format!("НЕВАЛИД (Circuit) — {}", reason));
+                                                if !rt.local_invalid_reasons.contains(&reason) {
+                                                    rt.local_invalid_reasons.push(reason);
+                                                }
+                                                rt.hud.last_violation = Some(details.clone());
+                                                ws_msgs.push(ClientMsg::Violation {
+                                                    kind,
+                                                    lap,
+                                                    details,
+                                                });
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    if tick_count % 30 == 0 {
+                                        ws_msgs.push(ClientMsg::Progress {
+                                            lap: eng.current_lap(),
+                                            gate_idx: eng.last_crossed_gate_idx(),
+                                            dist_to_next_m: eng.dist_to_next_gate_m(&snap),
+                                            speed_kph: snap.speed_kph(),
+                                        });
+                                    }
+                                }
+                                ActiveEngine::None => {}
+                            }
+                            }
+
+                            for w in log_warnings {
+                                rt.log("WARN", w);
+                            }
+                            for m in ws_msgs {
+                                rt.send_ws(m);
+                            }
+                        }
+                        Err(_) => {
+                            if rt.hud.connected_telemetry {
+                                rt.hud.connected_telemetry = false;
+                                force_push = true;
+                            }
+                        }
+                    }
+
+                    // Throttle HUD IPC updates to ~30 Hz (every 4 ticks at 120 Hz) or immediately on event
+                    if force_push || tick_count % 4 == 0 {
+                        rt.push_hud();
+                    }
+                }
+
+                let spent = tick_start.elapsed();
+                if spent < tick_duration {
+                    std::thread::sleep(tick_duration - spent);
+                }
+            }
+        })
+        .expect("spawn telemetry thread");
+}
+
+/// Spawn WebSocket client task connected to a DRAGGY Live Timing server.
+pub async fn connect_ws_room(
+    runtime: Arc<Mutex<ClientRuntime>>,
+    server_url: String,
+    room_code: String,
+    driver_name: String,
+    truck_label: String,
+    password: Option<String>,
+) -> Result<(), String> {
+    let (ws_stream, _) = tokio_tungstenite::connect_async(&server_url)
+        .await
+        .map_err(|e| format!("Не удалось подключиться к {}: {}", server_url, e))?;
+
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ClientMsg>();
+
+    // Send initial Ping (for RTT compensation) + JoinRoom
+    let t_ms = {
+        let mut rt = runtime.lock().unwrap();
+        rt.hud.kicked_message = None;
+        rt.epoch.elapsed().as_millis() as u64
+    };
+    let _ = out_tx.send(ClientMsg::Ping { client_t_ms: t_ms });
+    let _ = out_tx.send(ClientMsg::JoinRoom {
+        room_code: room_code.clone(),
+        driver_name,
+        truck_label,
+        password,
+    });
+
+    let rt_clone = runtime.clone();
+    let handle = tokio::spawn(async move {
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            tokio::select! {
+                _ = ping_interval.tick() => {
+                    let t_ms = { rt_clone.lock().unwrap().epoch.elapsed().as_millis() as u64 };
+                    if let Ok(json) = serde_json::to_string(&ClientMsg::Ping { client_t_ms: t_ms }) {
+                        if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Some(msg) = out_rx.recv() => {
+                    if let Ok(json) = serde_json::to_string(&msg) {
+                        if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                maybe_in = ws_rx.next() => {
+                    let Some(Ok(msg)) = maybe_in else { break; };
+                    if let Message::Text(text) = msg {
+                        if let Ok(srv_msg) = serde_json::from_str::<ServerMsg>(&text) {
+                            let mut rt = rt_clone.lock().unwrap();
+                            match srv_msg {
+                                ServerMsg::Pong { client_t_ms, .. } => {
+                                    let now_ms = rt.epoch.elapsed().as_millis() as u64;
+                                    rt.hud.rtt_ms = now_ms.saturating_sub(client_t_ms);
+                                }
+                                ServerMsg::Welcome { driver_id, is_host } => {
+                                    rt.hud.my_driver_id = Some(driver_id);
+                                    rt.hud.is_host = is_host;
+                                    // Sync spectator mode if already toggled before joining
+                                    if rt.hud.spectator_mode {
+                                        rt.send_ws(ClientMsg::SetSpectator { spectator: true });
+                                    }
+                                    // If host already selected a track before creating the room, push it immediately
+                                    if is_host {
+                                        if let Some(t) = rt.active_track.clone() {
+                                            rt.send_ws(ClientMsg::HostSetTrack { track: t });
+                                        }
+                                    }
+                                }
+                                ServerMsg::RoomState { room_code, host_id, track, drivers, phase, has_password } => {
+                                    rt.hud.room_code = Some(room_code);
+                                    rt.hud.room_has_password = has_password;
+                                    rt.hud.host_id = Some(host_id.clone());
+                                    if let Some(my_id) = &rt.hud.my_driver_id {
+                                        rt.hud.is_host = my_id == &host_id;
+                                    }
+                                    rt.hud.drivers = drivers;
+                                    rt.hud.room_phase = match phase {
+                                        RoomPhase::Lobby => "lobby",
+                                        RoomPhase::Countdown => "countdown",
+                                        RoomPhase::Racing => "racing",
+                                        RoomPhase::Finished => "finished",
+                                    }.into();
+                                    if let Some(t) = track {
+                                        if rt.active_track.as_ref() != Some(&t) {
+                                            rt.set_track(t);
+                                        }
+                                    }
+                                    rt.push_hud();
+                                }
+                                ServerMsg::Kicked { reason } => {
+                                    rt.log("WARN", format!("Исключён из комнаты: {}", reason));
+                                    rt.hud.room_code = None;
+                                    rt.hud.room_has_password = false;
+                                    rt.hud.host_id = None;
+                                    rt.hud.my_driver_id = None;
+                                    rt.hud.is_host = false;
+                                    rt.hud.standings.clear();
+                                    rt.hud.drivers.clear();
+                                    rt.hud.kicked_message = Some(reason);
+                                    rt.ws_out_tx = None;
+                                    rt.push_hud();
+                                    break;
+                                }
+                                ServerMsg::CountdownStart { start_in_ms, lights_sequence_ms } => {
+                                    rt.log("INFO", format!("Админ запустил светофор ({} мс)", start_in_ms));
+                                    rt.arm_countdown(start_in_ms, lights_sequence_ms);
+                                    rt.push_hud();
+                                }
+                                ServerMsg::RaceReset => {
+                                    rt.log("INFO", "Админ сбросил заезд для всех участников");
+                                    if let Some(t) = rt.active_track.clone() {
+                                        rt.set_track(t);
+                                    } else {
+                                        rt.hud.gate_splits.clear();
+                                        rt.hud.final_results.clear();
+                                        rt.hud.elapsed_ms = 0;
+                                        rt.hud.lights_active = 0;
+                                        rt.countdown = None;
+                                    }
+                                    rt.push_hud();
+                                }
+                                ServerMsg::LiveStandings { entries, .. } => {
+                                    rt.hud.standings = entries;
+                                    rt.push_hud();
+                                }
+                                ServerMsg::GateSplit { record } => {
+                                    rt.hud.gate_splits.push(record);
+                                    rt.push_hud();
+                                }
+                                ServerMsg::FinalResults { results } => {
+                                    rt.hud.room_phase = "finished".into();
+                                    rt.hud.final_results = results;
+                                    rt.push_hud();
+                                }
+                                ServerMsg::Error { message } => {
+                                    rt.hud.last_violation = Some(message);
+                                    rt.push_hud();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let mut rt = runtime.lock().unwrap();
+    if let Some(old) = rt.ws_abort.take() {
+        old.abort();
+    }
+    rt.ws_out_tx = Some(out_tx);
+    rt.ws_abort = Some(handle);
+    Ok(())
+}
+
+pub fn make_demo_track(kind: &str) -> TrackConfig {
+    if kind == "drag" {
+        TrackConfig {
+            schema_version: 1,
+            id: "ats-demo-drag-402m".into(),
+            name: "Demo 1/4 Mile Drag Strip (402m)".into(),
+            game: GameKind::Ats,
+            mode: RaceMode::Drag,
+            laps: 1,
+            start_type: StartType::AutoRollout,
+            start_zone: Some(StartZone {
+                center: Vec2::new(0.0, 0.0),
+                radius_m: 15.0,
+                trigger_speed_mps: 0.1,
+            }),
+            gates: vec![Gate2D {
+                index: 0,
+                kind: GateKind::Finish,
+                name: "Finish (402.3m)".into(),
+                a: Vec2::new(402.336, -15.0),
+                b: Vec2::new(402.336, 15.0),
+                normal: Vec2::new(1.0, 0.0),
+            }],
+            regulations: Regulations::default(),
+        }
+    } else {
+        TrackConfig {
+            schema_version: 1,
+            id: "ats-demo-circuit-ring".into(),
+            name: "Demo Oval Circuit (3 Laps)".into(),
+            game: GameKind::Ats,
+            mode: RaceMode::Circuit,
+            laps: 3,
+            start_type: StartType::Rolling,
+            start_zone: None,
+            gates: vec![
+                Gate2D {
+                    index: 0,
+                    kind: GateKind::StartFinish,
+                    name: "Start / Finish".into(),
+                    a: Vec2::new(185.0, 0.0),
+                    b: Vec2::new(215.0, 0.0),
+                    normal: Vec2::new(0.0, 1.0),
+                },
+                Gate2D {
+                    index: 1,
+                    kind: GateKind::Sector,
+                    name: "Sector 1".into(),
+                    a: Vec2::new(0.0, 185.0),
+                    b: Vec2::new(0.0, 215.0),
+                    normal: Vec2::new(-1.0, 0.0),
+                },
+                Gate2D {
+                    index: 2,
+                    kind: GateKind::Sector,
+                    name: "Sector 2".into(),
+                    a: Vec2::new(-215.0, 0.0),
+                    b: Vec2::new(-185.0, 0.0),
+                    normal: Vec2::new(0.0, -1.0),
+                },
+                Gate2D {
+                    index: 3,
+                    kind: GateKind::Sector,
+                    name: "Sector 3".into(),
+                    a: Vec2::new(0.0, -215.0),
+                    b: Vec2::new(0.0, -185.0),
+                    normal: Vec2::new(1.0, 0.0),
+                },
+            ],
+            regulations: Regulations::default(),
+        }
+    }
+}

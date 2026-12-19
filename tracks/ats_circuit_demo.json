@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "ats-demo-circuit-ring",
+  "name": "Demo Oval Circuit (3 Laps)",
+  "game": "ATS",
+  "mode": "circuit",
+  "laps": 3,
+  "start_type": "rolling",
+  "start_zone": null,
+  "gates": [
+    {
+      "index": 0,
+      "kind": "start_finish",
+      "name": "Start / Finish",
+      "a": { "x": 185.0, "z": 0.0 },
+      "b": { "x": 215.0, "z": 0.0 },
+      "normal": { "x": 0.0, "z": 1.0 }
+    },
+    {
+      "index": 1,
+      "kind": "sector",
+      "name": "Sector 1",
+      "a": { "x": 0.0, "z": 185.0 },
+      "b": { "x": 0.0, "z": 215.0 },
+      "normal": { "x": -1.0, "z": 0.0 }
+    },
+    {
+      "index": 2,
+      "kind": "sector",
+      "name": "Sector 2",
+      "a": { "x": -215.0, "z": 0.0 },
+      "b": { "x": -185.0, "z": 0.0 },
+      "normal": { "x": 0.0, "z": -1.0 }
+    },
+    {
+      "index": 3,
+      "kind": "sector",
+      "name": "Sector 3",
+      "a": { "x": 0.0, "z": -215.0 },
+      "b": { "x": 0.0, "z": -185.0 },
+      "normal": { "x": 1.0, "z": 0.0 }
+    }
+  ],
+  "regulations": {
+    "require_trailer": false,
+    "min_cargo_mass_kg": null,
+    "max_cargo_mass_kg": null,
+    "max_damage_pct": 100.0,
+    "allow_f7_repair": false,
+    "teleport_threshold_m": 35.0
+  }
+}

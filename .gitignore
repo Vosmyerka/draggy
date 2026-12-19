@@ -1,0 +1,15 @@
+/target
+**/target
+**/node_modules
+**/dist
+/release
+**/*.db
+**/*.db-shm
+**/*.db-wal
+draggy.log
+draggy_settings.json
+draggy_game_paths.json
+draggy_widgets_layout.json
+draggy_overlay_layout.json
+.DS_Store
+Thumbs.db

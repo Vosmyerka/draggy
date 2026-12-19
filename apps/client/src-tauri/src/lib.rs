@@ -1,0 +1,931 @@
+mod plugin_installer;
+mod state;
+mod updater;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use draggy_core::{
+    ClientMsg, GameId, GameKind, Gate2D, GateKind, RaceMode, Regulations, StartType, StartZone,
+    TrackConfig, TrackRecorder,
+};
+use draggy_server::{ServerConfig, start_server};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
+
+use crate::plugin_installer::GameInstallStatus;
+use crate::state::{
+    AppSettings, ClientRuntime, HudSnapshot, HudWidgetLayout, TelemetrySourceChoice,
+    connect_ws_room, make_demo_track, spawn_telemetry_thread,
+};
+
+const WIDGETS_LAYOUT_FILE: &str = "draggy_widgets_layout.json";
+const SETTINGS_FILE: &str = "draggy_settings.json";
+
+fn load_app_settings() -> AppSettings {
+    std::fs::read_to_string(SETTINGS_FILE)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn persist_app_settings(settings: &AppSettings) {
+    if let Ok(json) = serde_json::to_string_pretty(settings) {
+        let _ = std::fs::write(SETTINGS_FILE, json);
+    }
+}
+
+fn load_widgets_layout() -> Option<HudWidgetLayout> {
+    std::fs::read_to_string(WIDGETS_LAYOUT_FILE)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+fn persist_widgets_layout(layout: &HudWidgetLayout) {
+    if let Ok(json) = serde_json::to_string_pretty(layout) {
+        let _ = std::fs::write(WIDGETS_LAYOUT_FILE, json);
+    }
+}
+
+struct AppStateWrapper(Arc<Mutex<ClientRuntime>>);
+
+#[tauri::command]
+fn subscribe_hud(state: State<'_, AppStateWrapper>, on_event: Channel<HudSnapshot>) {
+    let mut rt = state.0.lock().unwrap();
+    let _ = on_event.send(rt.hud.clone());
+    rt.hud_channels.push(on_event);
+}
+
+#[tauri::command]
+fn get_logs(state: State<'_, AppStateWrapper>) -> Vec<String> {
+    let rt = state.0.lock().unwrap();
+    rt.logs.iter().cloned().collect()
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    state: State<'_, AppStateWrapper>,
+    repo: String,
+) -> Result<updater::UpdateInfo, String> {
+    state
+        .0
+        .lock()
+        .unwrap()
+        .log("INFO", format!("Проверка обновлений GitHub: {}", repo));
+    let res = updater::check_github_release(&repo).await;
+    match &res {
+        Ok(info) => state.0.lock().unwrap().log(
+            "INFO",
+            format!(
+                "Обновления: текущая v{}, последняя v{} (есть обновление: {})",
+                info.current_version, info.latest_version, info.has_update
+            ),
+        ),
+        Err(e) => state.0.lock().unwrap().log("WARN", format!("Проверка обновлений: {}", e)),
+    }
+    res
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppStateWrapper>,
+    download_url: String,
+) -> Result<(), String> {
+    state
+        .0
+        .lock()
+        .unwrap()
+        .log("INFO", format!("Скачивание обновления: {}", download_url));
+    updater::download_and_schedule_replace(&download_url).await?;
+    {
+        let mut rt = state.0.lock().unwrap();
+        rt.log("INFO", "Обновление скачано — перезапуск DRAGGY...");
+        if let Some(srv) = rt.local_server.take() {
+            srv.shutdown();
+        }
+        if let Some(ws) = rt.ws_abort.take() {
+            ws.abort();
+        }
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_settings() -> AppSettings {
+    load_app_settings()
+}
+
+#[tauri::command]
+fn save_settings(state: State<'_, AppStateWrapper>, settings: AppSettings) -> AppSettings {
+    persist_app_settings(&settings);
+    let mut rt = state.0.lock().unwrap();
+    rt.hud.speed_unit = settings.speed_unit.clone();
+    if !settings.driver_name.trim().is_empty() {
+        rt.local_driver_name = settings.driver_name.trim().to_string();
+    }
+    rt.log(
+        "INFO",
+        format!(
+            "Настройки сохранены (единицы: {}, VPS: {})",
+            settings.speed_unit, settings.vps_server_url
+        ),
+    );
+    rt.push_hud();
+    settings
+}
+
+#[tauri::command]
+fn set_driver_name(state: State<'_, AppStateWrapper>, name: String) {
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        let mut rt = state.0.lock().unwrap();
+        rt.local_driver_name = trimmed.to_string();
+    }
+}
+
+#[tauri::command]
+fn save_widget_layout(state: State<'_, AppStateWrapper>, layout: HudWidgetLayout) {
+    persist_widgets_layout(&layout);
+    let mut rt = state.0.lock().unwrap();
+    rt.hud.widget_layout = layout;
+    rt.push_hud();
+}
+
+#[tauri::command]
+fn reset_widget_layout(app: AppHandle, state: State<'_, AppStateWrapper>) -> HudWidgetLayout {
+    let mut layout = HudWidgetLayout::default();
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        if let Ok(size) = overlay.inner_size() {
+            let scale = overlay.scale_factor().unwrap_or(1.0) as f32;
+            let w = (size.width as f32 / scale).max(800.0);
+            let h = (size.height as f32 / scale).max(600.0);
+            layout.speedometer.x = (w - 280.0).max(20.0);
+            layout.speedometer.y = (h - 200.0).max(20.0);
+            layout.minimap.x = (w - 440.0).max(20.0);
+            layout.minimap.y = (h - 170.0).max(20.0);
+            layout.standings.x = 24.0;
+            layout.standings.y = 24.0;
+            layout.lights.x = (w * 0.5 - 120.0).max(20.0);
+            layout.lights.y = 28.0;
+        }
+    }
+    persist_widgets_layout(&layout);
+    let mut rt = state.0.lock().unwrap();
+    rt.hud.widget_layout = layout.clone();
+    rt.log("INFO", "Позиции всех виджетов HUD сброшены по умолчанию");
+    rt.push_hud();
+    layout
+}
+
+#[tauri::command]
+fn clear_logs(state: State<'_, AppStateWrapper>) {
+    let mut rt = state.0.lock().unwrap();
+    rt.logs.clear();
+    let _ = std::fs::write("draggy.log", "");
+    rt.log("INFO", "Логи очищены");
+}
+
+#[tauri::command]
+async fn start_local_server(
+    state: State<'_, AppStateWrapper>,
+    port: u16,
+) -> Result<String, String> {
+    let bind_addr: SocketAddr = format!("0.0.0.0:{}", port)
+        .parse()
+        .map_err(|e| format!("invalid port: {}", e))?;
+    let handle = start_server(ServerConfig {
+        bind_addr,
+        db_path: PathBuf::from("draggy_local.db"),
+        discord_webhook: None,
+    })
+    .await
+    .map_err(|e| {
+        state.0.lock().unwrap().log("ERROR", format!("Ошибка локального сервера: {}", e));
+        e
+    })?;
+
+    let addr_str = format!("127.0.0.1:{}", handle.local_addr.port());
+    let mut rt = state.0.lock().unwrap();
+    if let Some(prev) = rt.local_server.take() {
+        prev.shutdown();
+    }
+    rt.local_server = Some(handle);
+    rt.log("INFO", format!("Локальный сервер запущен на {}", addr_str));
+    Ok(addr_str)
+}
+
+#[tauri::command]
+fn stop_local_server(state: State<'_, AppStateWrapper>) {
+    let mut rt = state.0.lock().unwrap();
+    if let Some(srv) = rt.local_server.take() {
+        srv.shutdown();
+        rt.log("INFO", "Локальный сервер остановлен");
+    }
+}
+
+#[tauri::command]
+async fn connect_room(
+    state: State<'_, AppStateWrapper>,
+    server_url: String,
+    room_code: String,
+    driver_name: String,
+    truck_label: String,
+    password: Option<String>,
+) -> Result<(), String> {
+    // Auto-persist VPS URL, driver profile, and room code so user never has to re-enter on restart
+    let mut settings = load_app_settings();
+    if !server_url.trim().is_empty() {
+        settings.vps_server_url = server_url.trim().to_string();
+    }
+    if !driver_name.trim().is_empty() {
+        settings.driver_name = driver_name.trim().to_string();
+    }
+    if !truck_label.trim().is_empty() {
+        settings.truck_label = truck_label.trim().to_string();
+    }
+    if !room_code.trim().is_empty() {
+        settings.room_code = room_code.trim().to_uppercase();
+    }
+    persist_app_settings(&settings);
+
+    {
+        let mut rt = state.0.lock().unwrap();
+        rt.local_driver_name = settings.driver_name.clone();
+        rt.log(
+            "INFO",
+            format!(
+                "Подключение к {} (комната {}, пилот {})",
+                server_url, room_code, driver_name
+            ),
+        );
+    }
+    let res = connect_ws_room(
+        state.0.clone(),
+        server_url,
+        room_code,
+        driver_name,
+        truck_label,
+        password,
+    )
+    .await;
+    if let Err(ref e) = res {
+        state.0.lock().unwrap().log("ERROR", format!("Ошибка подключения WS: {}", e));
+    }
+    res
+}
+
+#[tauri::command]
+fn disconnect_room(state: State<'_, AppStateWrapper>) {
+    let mut rt = state.0.lock().unwrap();
+    if let Some(handle) = rt.ws_abort.take() {
+        handle.abort();
+    }
+    rt.ws_out_tx = None;
+    rt.hud.room_code = None;
+    rt.hud.host_id = None;
+    rt.hud.my_driver_id = None;
+    rt.hud.is_host = false;
+    rt.hud.standings.clear();
+    rt.hud.drivers.clear();
+    rt.log("INFO", "Отключено от комнаты");
+    rt.push_hud();
+}
+
+#[tauri::command]
+fn set_spectator_mode(state: State<'_, AppStateWrapper>, spectator: bool) {
+    let mut rt = state.0.lock().unwrap();
+    rt.hud.spectator_mode = spectator;
+    rt.log(
+        "INFO",
+        if spectator {
+            "Включён режим судьи / наблюдателя (не участвует в заезде)"
+        } else {
+            "Режим судьи отключён (участвует как гонщик)"
+        },
+    );
+    rt.send_ws(ClientMsg::SetSpectator { spectator });
+    rt.push_hud();
+}
+
+#[tauri::command]
+fn transfer_admin(state: State<'_, AppStateWrapper>, target_driver_id: String) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_host {
+        return Err("Только админ комнаты может передать права".into());
+    }
+    rt.log("INFO", format!("Передача прав админа пилоту {}", target_driver_id));
+    rt.send_ws(ClientMsg::HostTransferAdmin { target_driver_id });
+    Ok(())
+}
+
+#[tauri::command]
+fn kick_driver(state: State<'_, AppStateWrapper>, target_driver_id: String) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_host {
+        return Err("Только админ комнаты может кикать участников".into());
+    }
+    rt.log("INFO", format!("Кик участника {}", target_driver_id));
+    rt.send_ws(ClientMsg::HostKickDriver { target_driver_id });
+    Ok(())
+}
+
+#[tauri::command]
+fn set_telemetry_source(state: State<'_, AppStateWrapper>, mode: String) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    rt.log("INFO", format!("Переключение источника телеметрии: {}", mode));
+    match mode.as_str() {
+        "drag" => {
+            rt.pending_source = Some(TelemetrySourceChoice::MockDrag);
+            let track = make_demo_track("drag");
+            rt.set_track(track.clone());
+            rt.send_ws(ClientMsg::HostSetTrack { track });
+        }
+        "circuit" => {
+            rt.pending_source = Some(TelemetrySourceChoice::MockCircuit);
+            let track = make_demo_track("circuit");
+            rt.set_track(track.clone());
+            rt.send_ws(ClientMsg::HostSetTrack { track });
+        }
+        _ => {
+            rt.pending_source = Some(TelemetrySourceChoice::Scs);
+        }
+    }
+    rt.push_hud();
+    Ok(())
+}
+
+/// Create a Drag track strictly ahead of the truck's current live position & heading.
+#[tauri::command]
+fn create_drag_ahead(
+    state: State<'_, AppStateWrapper>,
+    distance_m: f64,
+    gate_width_m: f64,
+) -> Result<TrackConfig, String> {
+    let dist = distance_m.clamp(50.0, 20_000.0);
+    let width = gate_width_m.clamp(6.0, 120.0);
+
+    let mut rt = state.0.lock().unwrap();
+    let snap = rt.latest_snap;
+    if !snap.sdk_active {
+        return Err("Нет данных телеметрии из игры (запустите ATS/ETS2 или Mock-режим)".into());
+    }
+
+    let start_pos = snap.pos_xz();
+    let forward = snap.forward_xz().normalized();
+    if forward.length() < 0.5 {
+        return Err("Не удалось определить курс грузовика".into());
+    }
+    let finish_center = start_pos.add(forward.scale(dist));
+    let finish_gate = Gate2D::from_center_and_forward(
+        0,
+        GateKind::Finish,
+        format!("Finish ({:.0}м)", dist),
+        finish_center,
+        forward,
+        width,
+    );
+
+    let game = match snap.game {
+        GameId::Ets2 => GameKind::Ets2,
+        _ => GameKind::Ats,
+    };
+
+    let track = TrackConfig {
+        schema_version: 1,
+        id: format!("drag-ahead-{:.0}m", dist),
+        name: format!("Quick Drag {:.0}м", dist),
+        game,
+        mode: RaceMode::Drag,
+        laps: 1,
+        start_type: StartType::AutoRollout,
+        start_zone: Some(StartZone {
+            center: start_pos,
+            radius_m: 15.0,
+            trigger_speed_mps: 0.1,
+        }),
+        gates: vec![finish_gate],
+        regulations: Regulations::default(),
+    };
+
+    rt.log(
+        "INFO",
+        format!(
+            "Создан Drag {:.0}м прямо перед игроком: старт ({:.1}, {:.1}) -> финиш ({:.1}, {:.1})",
+            dist, start_pos.x, start_pos.z, finish_center.x, finish_center.z
+        ),
+    );
+    rt.set_track(track.clone());
+    rt.send_ws(ClientMsg::HostSetTrack {
+        track: track.clone(),
+    });
+    rt.push_hud();
+    Ok(track)
+}
+
+#[tauri::command]
+fn load_demo_track(state: State<'_, AppStateWrapper>, kind: String) -> Result<(), String> {
+    let track = make_demo_track(&kind);
+    let mut rt = state.0.lock().unwrap();
+    rt.log("INFO", format!("Загружена демо-трасса: {}", track.name));
+    rt.set_track(track.clone());
+    rt.send_ws(ClientMsg::HostSetTrack { track });
+    rt.push_hud();
+    Ok(())
+}
+
+#[tauri::command]
+fn reset_local_race(state: State<'_, AppStateWrapper>) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_some() {
+        if !rt.hud.is_host {
+            return Err("Только админ комнаты может сбросить заезд для всех".into());
+        }
+        rt.log("INFO", "Отправлен общий сброс заезда всем участникам комнаты");
+        rt.send_ws(ClientMsg::HostResetRace);
+        return Ok(());
+    }
+    let track = rt
+        .active_track
+        .clone()
+        .ok_or_else(|| "Сначала выберите или разметьте трассу".to_string())?;
+    rt.set_track(track.clone());
+    rt.log("INFO", format!("Соло-заезд сброшен и готов к старту: {}", track.name));
+    rt.push_hud();
+    Ok(())
+}
+
+#[tauri::command]
+fn list_saved_tracks() -> Vec<TrackConfig> {
+    let mut tracks = Vec::new();
+    let dirs = ["tracks", "../../../tracks"];
+    for dir in dirs {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                    if let Ok(content) = std::fs::read_to_string(&p) {
+                        if let Ok(cfg) = serde_json::from_str::<TrackConfig>(&content) {
+                            if !tracks.iter().any(|t: &TrackConfig| t.id == cfg.id) {
+                                tracks.push(cfg);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tracks.sort_by(|a, b| a.name.cmp(&b.name));
+    tracks
+}
+
+#[tauri::command]
+fn load_saved_track(state: State<'_, AppStateWrapper>, track: TrackConfig) -> Result<(), String> {
+    track.validate()?;
+    let mut rt = state.0.lock().unwrap();
+    rt.log("INFO", format!("Загружена трасса: {} ({} ворот)", track.name, track.gates.len()));
+    rt.set_track(track.clone());
+    rt.send_ws(ClientMsg::HostSetTrack { track });
+    rt.push_hud();
+    Ok(())
+}
+
+#[tauri::command]
+fn set_track_laps(state: State<'_, AppStateWrapper>, laps: u16) -> Result<u16, String> {
+    let clamped = laps.clamp(1, 999);
+    let mut rt = state.0.lock().unwrap();
+    let mut track = rt
+        .active_track
+        .clone()
+        .ok_or_else(|| "Сначала выберите или разметьте трассу".to_string())?;
+    track.laps = clamped;
+    rt.log(
+        "INFO",
+        format!("Количество кругов для «{}» изменено на {}", track.name, clamped),
+    );
+    rt.set_track(track.clone());
+    rt.send_ws(ClientMsg::HostSetTrack { track });
+    rt.push_hud();
+    Ok(clamped)
+}
+
+#[tauri::command]
+fn host_start_countdown(state: State<'_, AppStateWrapper>, delay_ms: u32) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_some() {
+        if !rt.hud.is_host {
+            return Err("Только админ комнаты может запускать светофор".into());
+        }
+        rt.log("INFO", format!("Админ запустил светофор для всех ({} мс)", delay_ms));
+        rt.send_ws(ClientMsg::HostStartCountdown { delay_ms });
+    } else {
+        rt.log("INFO", format!("Соло светофор ({} мс)", delay_ms));
+        let step = delay_ms / 5;
+        rt.arm_countdown(delay_ms, [step, step * 2, step * 3, step * 4, delay_ms]);
+        rt.push_hud();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_overlay_visible(app: AppHandle, state: State<'_, AppStateWrapper>) -> bool {
+    let mut rt = state.0.lock().unwrap();
+    rt.overlay_visible = !rt.overlay_visible;
+    if let Some(win) = app.get_webview_window("overlay") {
+        if rt.overlay_visible {
+            let _ = win.show();
+        } else {
+            let _ = win.hide();
+        }
+    }
+    rt.overlay_visible
+}
+
+fn apply_overlay_edit_mode(app: &AppHandle, runtime: &Arc<Mutex<ClientRuntime>>) {
+    let edit_mode = {
+        let mut rt = runtime.lock().unwrap();
+        rt.hud.overlay_edit_mode = !rt.hud.overlay_edit_mode;
+        rt.hud.overlay_edit_mode
+    };
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.set_ignore_cursor_events(!edit_mode);
+        if edit_mode {
+            let _ = win.set_focus();
+        }
+    }
+    runtime.lock().unwrap().push_hud();
+}
+
+#[tauri::command]
+fn toggle_overlay_edit_mode(app: AppHandle, state: State<'_, AppStateWrapper>) {
+    apply_overlay_edit_mode(&app, &state.0);
+}
+
+#[tauri::command]
+fn recorder_start(
+    state: State<'_, AppStateWrapper>,
+    name: String,
+    game: String,
+    mode: String,
+    laps: u16,
+    gate_width_m: f64,
+) -> Result<(), String> {
+    let game_kind = if game == "ETS2" {
+        GameKind::Ets2
+    } else {
+        GameKind::Ats
+    };
+    let race_mode = if mode == "drag" {
+        RaceMode::Drag
+    } else {
+        RaceMode::Circuit
+    };
+    let id = format!(
+        "custom-{}",
+        name.to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+    );
+    let mut rt = state.0.lock().unwrap();
+    rt.recorder = Some(TrackRecorder::new(
+        id,
+        name.clone(),
+        game_kind,
+        race_mode,
+        laps,
+        gate_width_m,
+    ));
+    rt.hud.recorder_active = true;
+    rt.hud.recorder_gate_count = 0;
+    rt.hud.map_gates.clear();
+    rt.hud.map_start_zone = None;
+    rt.hud.track_mode = Some(mode.clone());
+    rt.log(
+        "INFO",
+        format!(
+            "Track Recorder запущен: «{}» (режим: {}, ширина: {}м)",
+            name, mode, gate_width_m
+        ),
+    );
+    rt.push_hud();
+    Ok(())
+}
+
+#[tauri::command]
+fn recorder_set_start_zone(state: State<'_, AppStateWrapper>, radius_m: f64) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    let snap = rt.latest_snap;
+    let sz = {
+        let rec = rt
+            .recorder
+            .as_mut()
+            .ok_or_else(|| "Track Recorder не запущен — нажмите «Начать разметку»".to_string())?;
+        rec.set_start_zone(&snap, radius_m);
+        rec.start_zone().cloned()
+    };
+    rt.hud.map_start_zone = sz;
+    rt.log(
+        "INFO",
+        format!(
+            "Стартовая зона Drag записана: X={:.1}, Z={:.1}, R={:.0}м",
+            snap.pos_x, snap.pos_z, radius_m
+        ),
+    );
+    rt.push_hud();
+    Ok(())
+}
+
+fn do_recorder_add_gate(runtime: &Arc<Mutex<ClientRuntime>>) -> Result<usize, String> {
+    let mut rt = runtime.lock().unwrap();
+    let snap = rt.latest_snap;
+    let (count, gates_clone, pos_x, pos_z) = {
+        let rec = rt
+            .recorder
+            .as_mut()
+            .ok_or_else(|| "Track Recorder не запущен — нажмите «Начать разметку»".to_string())?;
+        rec.add_gate(&snap, None, None);
+        (rec.gates().len(), rec.gates().to_vec(), snap.pos_x, snap.pos_z)
+    };
+    rt.hud.recorder_gate_count = count;
+    rt.hud.map_gates = gates_clone;
+    rt.log(
+        "INFO",
+        format!("Ворота #{} добавлены (X={:.1}, Z={:.1})", count, pos_x, pos_z),
+    );
+    rt.push_hud();
+    Ok(count)
+}
+
+#[tauri::command]
+fn recorder_add_gate(state: State<'_, AppStateWrapper>) -> Result<usize, String> {
+    do_recorder_add_gate(&state.0)
+}
+
+#[tauri::command]
+fn recorder_undo(state: State<'_, AppStateWrapper>) -> Result<usize, String> {
+    let mut rt = state.0.lock().unwrap();
+    let (count, gates_clone) = {
+        let rec = rt
+            .recorder
+            .as_mut()
+            .ok_or_else(|| "Track Recorder не запущен".to_string())?;
+        rec.undo_last_gate();
+        (rec.gates().len(), rec.gates().to_vec())
+    };
+    rt.hud.recorder_gate_count = count;
+    rt.hud.map_gates = gates_clone;
+    rt.log("INFO", format!("Отменены последние ворота (осталось: {})", count));
+    rt.push_hud();
+    Ok(count)
+}
+
+#[tauri::command]
+fn recorder_cancel(state: State<'_, AppStateWrapper>) {
+    let mut rt = state.0.lock().unwrap();
+    rt.recorder = None;
+    rt.hud.recorder_active = false;
+    rt.hud.recorder_gate_count = 0;
+    let (gates, sz) = match &rt.active_track {
+        Some(t) => (t.gates.clone(), t.start_zone.clone()),
+        None => (Vec::new(), None),
+    };
+    rt.hud.map_gates = gates;
+    rt.hud.map_start_zone = sz;
+    rt.log("INFO", "Разметка трассы отменена");
+    rt.push_hud();
+}
+
+#[tauri::command]
+fn recorder_finish(state: State<'_, AppStateWrapper>) -> Result<TrackConfig, String> {
+    let mut rt = state.0.lock().unwrap();
+    let rec_clone = rt
+        .recorder
+        .as_ref()
+        .ok_or_else(|| "Track Recorder не запущен — нажмите «Начать разметку»".to_string())?
+        .clone();
+
+    // Validate on a clone FIRST so the recorder is NOT lost if e.g. circuit has < 2 gates!
+    let track = rec_clone.build(Regulations::default()).map_err(|e| {
+        let msg = if e.contains("at least 2 gates") {
+            "Для кольцевой трассы нужно минимум 2 ворот (Старт/Финиш + хотя бы 1 чекпоинт). Поставьте ещё ворота!".to_string()
+        } else if e.contains("at least 1 finish gate") {
+            "Для драг-трассы нужны хотя бы 1 финишные ворота!".to_string()
+        } else {
+            e
+        };
+        rt.log("WARN", format!("Ошибка завершения разметки: {}", msg));
+        msg
+    })?;
+
+    // Validation succeeded — now consume recorder and activate track
+    rt.recorder = None;
+    rt.hud.recorder_active = false;
+    rt.hud.recorder_gate_count = 0;
+    rt.log(
+        "INFO",
+        format!(
+            "Трасса «{}» сохранена ({} ворот)",
+            track.name,
+            track.gates.len()
+        ),
+    );
+    // Save track JSON to `tracks/<id>.json` automatically so it persists across restarts
+    let _ = std::fs::create_dir_all("tracks");
+    if let Ok(json) = serde_json::to_string_pretty(&track) {
+        let file_path = format!("tracks/{}.json", track.id);
+        let _ = std::fs::write(&file_path, json);
+        rt.log("INFO", format!("Файл трассы сохранён: {}", file_path));
+    }
+
+    rt.set_track(track.clone());
+    rt.send_ws(ClientMsg::HostSetTrack {
+        track: track.clone(),
+    });
+    rt.push_hud();
+    Ok(track)
+}
+
+#[tauri::command]
+fn check_scs_plugins(state: State<'_, AppStateWrapper>) -> Vec<GameInstallStatus> {
+    let res = plugin_installer::check_all_games();
+    let mut rt = state.0.lock().unwrap();
+    for item in &res {
+        rt.log(
+            "INFO",
+            format!(
+                "Проверка {}: dir={:?}, dll_installed={} ({})",
+                item.game, item.game_dir, item.dll_installed, item.source
+            ),
+        );
+    }
+    res
+}
+
+#[tauri::command]
+fn set_custom_game_dir(
+    state: State<'_, AppStateWrapper>,
+    game: String,
+    path: String,
+) -> Result<String, String> {
+    let res = plugin_installer::save_custom_path(&game, &path);
+    match &res {
+        Ok(m) => state.0.lock().unwrap().log("INFO", m),
+        Err(e) => state.0.lock().unwrap().log("ERROR", e),
+    }
+    res
+}
+
+#[tauri::command]
+async fn install_scs_plugin(
+    state: State<'_, AppStateWrapper>,
+    game: String,
+    custom_dir: Option<String>,
+) -> Result<String, String> {
+    state
+        .0
+        .lock()
+        .unwrap()
+        .log("INFO", format!("Установка scs-telemetry.dll для {}", game));
+    let res = plugin_installer::install_for_game(&game, custom_dir).await;
+    match &res {
+        Ok(m) => state.0.lock().unwrap().log("INFO", m),
+        Err(e) => state.0.lock().unwrap().log("ERROR", e),
+    }
+    res
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let runtime = Arc::new(Mutex::new(ClientRuntime::new()));
+    // Load saved user settings (speed unit, driver name) on startup
+    {
+        let settings = load_app_settings();
+        let mut rt = runtime.lock().unwrap();
+        rt.hud.speed_unit = settings.speed_unit;
+        rt.local_driver_name = settings.driver_name;
+    }
+    spawn_telemetry_thread(runtime.clone());
+
+    let runtime_for_shortcut = runtime.clone();
+    let runtime_for_setup = runtime.clone();
+
+    tauri::Builder::default()
+        .manage(AppStateWrapper(runtime))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        if shortcut.key == Code::F9 {
+                            apply_overlay_edit_mode(app, &runtime_for_shortcut);
+                        } else if shortcut.key == Code::F10 {
+                            let active = { runtime_for_shortcut.lock().unwrap().recorder.is_some() };
+                            if active {
+                                let _ = do_recorder_add_gate(&runtime_for_shortcut);
+                            }
+                        }
+                    }
+                })
+                .build(),
+        )
+        .setup(move |app| {
+            // When the main window is closed, shut down local server & exit the whole app (closing HUD overlay too!)
+            if let Some(main_win) = app.get_webview_window("main") {
+                let app_handle = app.handle().clone();
+                let rt_close = runtime_for_setup.clone();
+                main_win.on_window_event(move |ev| {
+                    if matches!(ev, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
+                        if let Ok(mut rt) = rt_close.lock() {
+                            if let Some(srv) = rt.local_server.take() {
+                                srv.shutdown();
+                            }
+                            if let Some(ws) = rt.ws_abort.take() {
+                                ws.abort();
+                            }
+                        }
+                        app_handle.exit(0);
+                    }
+                });
+            }
+
+            // Size overlay to full primary monitor so individual HUD widgets can be placed anywhere on screen
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                let _ = overlay.set_ignore_cursor_events(true);
+
+                if let Ok(Some(monitor)) = overlay.primary_monitor() {
+                    let pos = *monitor.position();
+                    let size = *monitor.size();
+                    let _ = overlay.set_position(PhysicalPosition::new(pos.x, pos.y));
+                    let _ = overlay.set_size(PhysicalSize::new(size.width, size.height));
+                }
+
+                // Restore saved per-widget positions, or compute responsive defaults for current monitor
+                let loaded = load_widgets_layout();
+                let mut rt = runtime_for_setup.lock().unwrap();
+                if let Some(layout) = loaded {
+                    rt.hud.widget_layout = layout;
+                    rt.log("INFO", "Восстановлены сохранённые позиции виджетов HUD");
+                } else if let Ok(size) = overlay.inner_size() {
+                    let scale = overlay.scale_factor().unwrap_or(1.0) as f32;
+                    let w = (size.width as f32 / scale).max(800.0);
+                    let h = (size.height as f32 / scale).max(600.0);
+                    rt.hud.widget_layout.speedometer.x = (w - 280.0).max(20.0);
+                    rt.hud.widget_layout.speedometer.y = (h - 200.0).max(20.0);
+                    rt.hud.widget_layout.minimap.x = (w - 440.0).max(20.0);
+                    rt.hud.widget_layout.minimap.y = (h - 170.0).max(20.0);
+                    rt.hud.widget_layout.standings.x = 24.0;
+                    rt.hud.widget_layout.standings.y = 24.0;
+                    rt.hud.widget_layout.lights.x = (w * 0.5 - 120.0).max(20.0);
+                    rt.hud.widget_layout.lights.y = 28.0;
+                }
+            }
+
+            // Register global F9 (HUD edit/lock) and F10 (drop Track Recorder gate in-game)
+            let _ = app.global_shortcut().register(Shortcut::new(None, Code::F9));
+            let _ = app.global_shortcut().register(Shortcut::new(None, Code::F10));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            subscribe_hud,
+            get_logs,
+            clear_logs,
+            get_settings,
+            save_settings,
+            check_for_updates,
+            install_update,
+            set_driver_name,
+            save_widget_layout,
+            reset_widget_layout,
+            start_local_server,
+            stop_local_server,
+            connect_room,
+            disconnect_room,
+            set_spectator_mode,
+            transfer_admin,
+            kick_driver,
+            set_telemetry_source,
+            create_drag_ahead,
+            load_demo_track,
+            reset_local_race,
+            list_saved_tracks,
+            load_saved_track,
+            set_track_laps,
+            host_start_countdown,
+            toggle_overlay_visible,
+            toggle_overlay_edit_mode,
+            recorder_start,
+            recorder_set_start_zone,
+            recorder_add_gate,
+            recorder_undo,
+            recorder_cancel,
+            recorder_finish,
+            check_scs_plugins,
+            set_custom_game_dir,
+            install_scs_plugin,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running DRAGGY Tauri application");
+}
