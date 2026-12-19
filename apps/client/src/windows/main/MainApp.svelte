@@ -14,16 +14,20 @@
   } from '../../lib/types';
   import TrackMiniMap from '../../lib/TrackMiniMap.svelte';
   import TrackEditor from '../../lib/TrackEditor.svelte';
+  import TrailMap from '../../lib/TrailMap.svelte';
 
   type Section = 'setup' | 'mode' | 'track' | 'race' | 'history' | 'hud' | 'settings' | 'logs';
   type SessionMode = 'solo' | 'multiplayer';
   type MpRole = 'host' | 'join';
-  type TrackSubTab = 'quick_drag' | 'saved' | 'record';
+  type TrackSubTab = 'quick_drag' | 'free_dragy' | 'saved' | 'record';
+  type HistorySubTab = 'all' | 'records';
 
   let section = $state<Section>('setup');
   let sessionMode = $state<SessionMode>('solo');
   let mpRole = $state<MpRole>('host');
   let trackTab = $state<TrackSubTab>('quick_drag');
+  let historyTab = $state<HistorySubTab>('all');
+  let expandedHistoryKey = $state<string | null>(null);
 
   let hud = $state<HudSnapshot | null>(null);
   let spd = $derived(formatSpeed(hud?.speed_kph, hud?.game, hud?.speed_unit));
@@ -65,6 +69,55 @@
   let opponents = $derived(
     (hud?.standings ?? []).filter((s) => s.driver_id !== hud?.my_driver_id),
   );
+
+  // Per-track TOP-10 Leaderboard computed from race history
+  let trackLeaderboards = $derived.by(() => {
+    const byTrack = new Map<
+      string,
+      {
+        trackName: string;
+        entries: {
+          name: string;
+          vehicle: string;
+          timeMs: number;
+          bestLapMs?: number | null;
+          zero60Ms?: number | null;
+          zero100Ms?: number | null;
+          qmMs?: number | null;
+          date: string;
+        }[];
+      }
+    >();
+
+    for (const rec of raceHistory) {
+      for (const r of rec.results) {
+        if (!r.valid || r.total_ms == null) continue;
+        const key = rec.track_name || rec.track_id;
+        let bucket = byTrack.get(key);
+        if (!bucket) {
+          bucket = { trackName: key, entries: [] };
+          byTrack.set(key, bucket);
+        }
+        bucket.entries.push({
+          name: r.name,
+          vehicle: r.vehicle_name || '—',
+          timeMs: r.total_ms,
+          bestLapMs: r.best_lap_ms,
+          zero60Ms: r.drag_metrics?.zero_to_60_mph_ms,
+          zero100Ms: r.drag_metrics?.zero_to_100_kph_ms,
+          qmMs: r.drag_metrics?.quarter_mile_ms,
+          date: rec.finished_at.slice(0, 10),
+        });
+      }
+    }
+
+    const list = Array.from(byTrack.values());
+    for (const b of list) {
+      b.entries.sort((a, b2) => a.timeMs - b2.timeMs);
+      b.entries = b.entries.slice(0, 10);
+    }
+    return list;
+  });
   let checkingUpdates = $state(false);
   let installingUpdate = $state(false);
   let connectedRoom = $state(false);
@@ -127,6 +180,9 @@
         hud = snap;
         recActive = snap.recorder_active;
         recGateCount = snap.recorder_gate_count;
+        if (snap.detected_vehicle && snap.detected_vehicle !== truckLabel) {
+          truckLabel = snap.detected_vehicle;
+        }
         if (snap.kicked_message && connectedRoom) {
           connectedRoom = false;
           errorMsg = snap.kicked_message;
@@ -433,6 +489,17 @@
     localServerRunning = false;
     localServerAddr = null;
     statusMsg = 'Локальный сервер остановлен';
+  }
+
+  async function startFreeDragy() {
+    errorMsg = null;
+    try {
+      await invoke('start_free_dragy');
+      statusMsg = 'Включён Free Dragy / Roll — разгоняйтесь на любой дороге!';
+      section = 'race';
+    } catch (e) {
+      errorMsg = String(e);
+    }
   }
 
   async function createDragAhead(distM?: number) {
@@ -916,7 +983,7 @@
               />
             </label>
             <label class="space-y-1">
-              <span class="text-zinc-400">Грузовик (подпись в таблице)</span>
+              <span class="text-zinc-400">Авто / ТС {hud?.detected_vehicle ? '(автоопределено из игры)' : '(подпись в таблице)'}</span>
               <input
                 bind:value={truckLabel}
                 class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 focus:border-amber-500 outline-none"
@@ -1183,9 +1250,10 @@
           </div>
 
           <!-- Sub-tabs -->
-          <div class="flex gap-2 text-xs">
+          <div class="flex flex-wrap gap-2 text-xs">
             {#each [
               ['quick_drag', '⚡ Быстрый Drag перед собой'],
+              ['free_dragy', '🚀 Свободный Dragy / Roll'],
               ['saved', `📍 Мои трассы (${userTracks.length})`],
               ['record', '✏️ Разметить новую трассу']
             ] as [id, label]}
@@ -1200,7 +1268,36 @@
             {/each}
           </div>
 
-          {#if trackTab === 'quick_drag'}
+          {#if trackTab === 'free_dragy'}
+            <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-4">
+              <div>
+                <h3 class="text-base font-bold">🚀 Свободный режим Free Dragy / Roll (без ворот)</h3>
+                <p class="text-xs text-zinc-400 mt-1">
+                  Едьте по любой дороге (прямой или извилистой) — ворота не нужны!
+                </p>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div class="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
+                  <div class="font-bold text-amber-400">Старт с места (0 → 402 м)</div>
+                  <p class="text-zinc-400">
+                    Полностью остановитесь — статус станет <code class="text-emerald-400">STAGED</code>. Как только тронетесь, DRAGGY сам замерит <strong>0–60 MPH / 0–100 KM/H</strong>, <strong>60ft</strong>, <strong>1/8</strong> и <strong>1/4 мили</strong> и сохранит карту маршрута с градиентом скорости в Историю!
+                  </p>
+                </div>
+                <div class="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
+                  <div class="font-bold text-sky-400">Замер с хода (Roll-On)</div>
+                  <p class="text-zinc-400">
+                    Можно вообще не останавливаться: разгонитесь на трассе через <strong>40–80 MPH</strong> или <strong>60–100 KM/H</strong> — точное время разгона автоматически появится на HUD!
+                  </p>
+                </div>
+              </div>
+              <button
+                onclick={startFreeDragy}
+                class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs cursor-pointer"
+              >
+                Запустить Free Dragy и перейти к приборам →
+              </button>
+            </div>
+          {:else if trackTab === 'quick_drag'}
             <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-col md:flex-row gap-6 items-center">
               <div class="flex-1 space-y-4">
                 <div>
@@ -1396,7 +1493,7 @@
 
               <div class="flex flex-col md:flex-row gap-4 items-center">
                 <div class="flex-1 space-y-1.5 text-xs text-zinc-400">
-                  <p>1. Линия ворот строится <strong>от центра грузовика</strong> (половина влево, половина вправо).</p>
+                  <p>1. Линия ворот строится <strong>от центра авто</strong> (половина влево, половина вправо).</p>
                   <p>2. В режиме <strong>Кольцо</strong>: 1-е ворота (<code class="text-emerald-400">S/F</code>) = Старт и Финиш, 2-е и далее = сектора.</p>
                   <p>3. Нажимайте <code class="text-amber-300">F10</code> прямо за рулём в игре, не сворачивая ATS/ETS2.</p>
                 </div>
@@ -1622,19 +1719,88 @@
       <!-- ==================== HISTORY & LEADERBOARD ==================== -->
       {:else if section === 'history'}
         <div class="max-w-4xl space-y-4">
-          <div class="flex items-center justify-between">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-xl font-black">История заездов и рекорды</h2>
-              <p class="text-xs text-zinc-400 mt-1">Сохранённые протоколы завершённых гонок из локальной БД SQLite.</p>
+              <p class="text-xs text-zinc-400 mt-1">Сохранённые протоколы (Соло + Мультиплеер + VPS) с картой маршрута и ТОП-10 по трассам.</p>
             </div>
-            <button onclick={refreshHistory} class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs cursor-pointer">
-              Обновить
-            </button>
+            <div class="flex gap-2 text-xs">
+              <button
+                onclick={() => (historyTab = 'all')}
+                class="px-3.5 py-1.5 rounded-xl font-bold cursor-pointer {historyTab === 'all'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'bg-zinc-900 border border-zinc-800 text-zinc-400'}"
+              >
+                📜 Все заезды ({raceHistory.length})
+              </button>
+              <button
+                onclick={() => (historyTab = 'records')}
+                class="px-3.5 py-1.5 rounded-xl font-bold cursor-pointer {historyTab === 'records'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'bg-zinc-900 border border-zinc-800 text-zinc-400'}"
+              >
+                🥇 Рекорды трасс (ТОП-10)
+              </button>
+              <button onclick={refreshHistory} class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 cursor-pointer">
+                Обновить
+              </button>
+            </div>
           </div>
 
-          {#if raceHistory.length === 0}
+          {#if historyTab === 'records'}
+            {#if trackLeaderboards.length === 0}
+              <div class="p-6 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400">
+                Валидных рекордов пока нет — завершите хотя бы один заезд!
+              </div>
+            {:else}
+              <div class="space-y-4">
+                {#each trackLeaderboards as lb}
+                  <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-2.5 text-xs">
+                    <div class="flex items-center justify-between">
+                      <span class="font-black text-sm text-amber-400">🏆 {lb.trackName}</span>
+                      <span class="text-[11px] text-zinc-500">ТОП-{lb.entries.length}</span>
+                    </div>
+                    <table class="w-full tabular-nums">
+                      <thead class="text-zinc-500 border-b border-zinc-800 text-left">
+                        <tr>
+                          <th class="py-1">#</th>
+                          <th>Гонщик</th>
+                          <th>Авто / ТС</th>
+                          <th>Время</th>
+                          <th>Детали</th>
+                          <th class="text-right">Дата</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each lb.entries as row, idx}
+                          <tr class="border-b border-zinc-800/40">
+                            <td class="py-1.5 font-bold">
+                              {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`}
+                            </td>
+                            <td class="font-semibold text-zinc-100">{row.name}</td>
+                            <td class="text-zinc-400">{row.vehicle}</td>
+                            <td class="font-mono font-bold text-emerald-400">{formatMs(row.timeMs)}</td>
+                            <td class="font-mono text-[11px] text-zinc-400">
+                              {#if row.qmMs != null}
+                                {spd.isMph ? '0–60' : '0–100'}: {formatMs(spd.isMph ? row.zero60Ms : row.zero100Ms)} · 402м: {formatMs(row.qmMs)}
+                              {:else if row.bestLapMs != null}
+                                Best Lap: {formatMs(row.bestLapMs)}
+                              {:else}
+                                —
+                              {/if}
+                            </td>
+                            <td class="text-right text-zinc-500">{row.date}</td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          {:else if raceHistory.length === 0}
             <div class="p-6 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400">
-              Завершённых заездов в истории пока нет. Как только гонка в комнате завершится, протокол автоматически сохранится здесь!
+              Завершённых заездов в истории пока нет. Завершите заезд в Соло, Free Dragy или комнате — протокол и карта маршрута появятся здесь!
             </div>
           {:else}
             <div class="space-y-3">
@@ -1644,11 +1810,49 @@
                     <span class="font-bold text-sm text-amber-400">{rec.track_name}</span>
                     <span class="text-[11px] text-zinc-400">Комната {rec.room_code} · {rec.finished_at.slice(0, 16).replace('T', ' ')}</span>
                   </div>
-                  <div class="space-y-1 tabular-nums">
-                    {#each rec.results as r}
-                      <div class="flex items-center justify-between px-2.5 py-1 rounded bg-zinc-950">
-                        <span><strong class="text-amber-400">P{r.position}</strong> {r.name} {!r.valid ? '⚠️' : ''}</span>
-                        <span class="font-mono text-emerald-400">{formatMs(r.total_ms)}</span>
+                  <div class="space-y-1.5 tabular-nums">
+                    {#each rec.results as r, rIdx}
+                      {@const mapKey = `${rec.id}-${rIdx}`}
+                      <div class="rounded-lg bg-zinc-950 p-2 space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            <strong class="text-amber-400">P{r.position}</strong> {r.name}
+                            {#if r.vehicle_name}
+                              <span class="text-zinc-500 text-[11px]">({r.vehicle_name})</span>
+                            {/if}
+                            {!r.valid ? '⚠️' : ''}
+                          </span>
+                          <span class="font-mono text-zinc-400 text-[11px]">
+                            {#if r.drag_metrics}
+                              {spd.isMph ? '0–60' : '0–100'}: {formatMs(spd.isMph ? r.drag_metrics.zero_to_60_mph_ms : r.drag_metrics.zero_to_100_kph_ms)}
+                              · 402м: {formatMs(r.drag_metrics.quarter_mile_ms)}
+                            {:else if r.best_lap_ms != null}
+                              Best: {formatMs(r.best_lap_ms)}
+                            {/if}
+                          </span>
+                          <div class="flex items-center gap-2">
+                            {#if r.trail && r.trail.length >= 2}
+                              <button
+                                onclick={() => (expandedHistoryKey = expandedHistoryKey === mapKey ? null : mapKey)}
+                                class="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:bg-sky-500/25 text-[11px] cursor-pointer"
+                              >
+                                {expandedHistoryKey === mapKey ? 'Скрыть карту' : '🗺️ Карта скорости'}
+                              </button>
+                            {/if}
+                            <span class="font-mono font-bold text-emerald-400">{formatMs(r.total_ms)}</span>
+                          </div>
+                        </div>
+                        {#if expandedHistoryKey === mapKey && r.trail && r.trail.length >= 2}
+                          <div class="pt-1 flex justify-center">
+                            <TrailMap
+                              trail={r.trail}
+                              game={hud?.game ?? 'ATS'}
+                              speedUnit={hud?.speed_unit ?? 'auto'}
+                              width={420}
+                              height={220}
+                            />
+                          </div>
+                        {/if}
                       </div>
                     {/each}
                   </div>
@@ -1824,7 +2028,7 @@
                 <input bind:value={driverName} class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800" />
               </label>
               <label class="space-y-1">
-                <span class="text-zinc-400">Грузовик</span>
+                <span class="text-zinc-400">Авто / ТС</span>
                 <input bind:value={truckLabel} class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800" />
               </label>
               <label class="space-y-1">

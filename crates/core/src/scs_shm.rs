@@ -48,7 +48,9 @@ mod offsets {
 
     // Zone 9 (2300..4000) - fixed 64-byte C strings
     pub const TRUCK_BRAND_ID: usize = 2300;
+    pub const TRUCK_BRAND: usize = 2364;
     pub const TRUCK_ID: usize = 2428;
+    pub const TRUCK_NAME: usize = 2492;
     pub const STRING_SIZE: usize = 64;
 
     // Zone 14 (6000+) - trailer[0] block: bool attached is inside first zone of scsTrailer_t
@@ -83,6 +85,33 @@ unsafe fn read_f32(base: *const u8, offset: usize) -> f32 {
 #[inline]
 unsafe fn read_f64(base: *const u8, offset: usize) -> f64 {
     unsafe { std::ptr::read_unaligned(base.add(offset) as *const f64) }
+}
+
+fn read_cstr(slice: &[u8]) -> String {
+    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    String::from_utf8_lossy(&slice[..end]).trim().to_string()
+}
+
+/// Extract human-readable vehicle label (`Brand Model`, works for trucks and Road Trip DLC cars)
+/// from a 32 KiB `scsTelemetryMap_t` buffer. Called only when `truck_id_hash` changes (zero hot-path allocs).
+pub fn parse_scs_vehicle_name(buf: &[u8]) -> Option<String> {
+    if buf.len() < SCS_SHM_SIZE {
+        return None;
+    }
+    let brand = read_cstr(&buf[offsets::TRUCK_BRAND..offsets::TRUCK_BRAND + offsets::STRING_SIZE]);
+    let name = read_cstr(&buf[offsets::TRUCK_NAME..offsets::TRUCK_NAME + offsets::STRING_SIZE]);
+    match (brand.is_empty(), name.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(brand),
+        (true, false) => Some(name),
+        (false, false) => {
+            if name.to_lowercase().starts_with(&brand.to_lowercase()) {
+                Some(name)
+            } else {
+                Some(format!("{} {}", brand, name))
+            }
+        }
+    }
 }
 
 /// Parse a `TelemetrySnapshot` directly from a 32 KiB `scsTelemetryMap_t` buffer.
@@ -183,6 +212,14 @@ impl ScsSharedMemorySource {
         }
     }
 
+    pub fn read_vehicle_name(&mut self) -> Option<String> {
+        if self.ensure_mapped().is_err() {
+            return None;
+        }
+        let buf = unsafe { std::slice::from_raw_parts(self.view, SCS_SHM_SIZE) };
+        parse_scs_vehicle_name(buf)
+    }
+
     fn ensure_mapped(&mut self) -> Result<(), TelemetryError> {
         if !self.view.is_null() {
             return Ok(());
@@ -256,6 +293,10 @@ impl TelemetrySource for ScsSharedMemorySource {
     fn source_name(&self) -> &'static str {
         "SCS Shared Memory (Local\\SCSTelemetry)"
     }
+
+    fn vehicle_name(&mut self) -> Option<String> {
+        self.read_vehicle_name()
+    }
 }
 
 #[cfg(not(windows))]
@@ -265,6 +306,10 @@ pub struct ScsSharedMemorySource;
 impl ScsSharedMemorySource {
     pub fn new(_epoch: Instant) -> Self {
         Self
+    }
+
+    pub fn read_vehicle_name(&mut self) -> Option<String> {
+        None
     }
 }
 

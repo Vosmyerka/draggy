@@ -189,12 +189,14 @@ pub fn compute_final_results(drivers: &[&DriverLiveState]) -> Vec<FinalEntry> {
                 position: s.position,
                 driver_id: d.driver_id.clone(),
                 name: d.name.clone(),
+                vehicle_name: Some(d.truck_label.clone()),
                 status: d.status,
                 total_ms: d.total_ms,
                 best_lap_ms: d.best_lap_ms,
                 drag_metrics: d.drag_metrics.clone(),
                 valid: d.valid,
                 invalid_reasons: d.invalid_reasons.clone(),
+                trail: Vec::new(),
             })
         })
         .collect()

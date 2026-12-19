@@ -8,12 +8,12 @@ pub mod track;
 
 pub use engine::{
     AntiCheatMonitor, CircuitEngine, CircuitEvent, CircuitState, DragEngine, DragEvent, DragState,
-    TrackRecorder,
+    FreeDragyEngine, FreeDragyEvent, FreeDragyState, TrackRecorder,
 };
 pub use geometry::{GateCrossing, check_gate_crossing, distance_point_to_segment};
 pub use protocol::{
     ClientMsg, DragMetrics, DriverInfo, DriverStatus, FinalEntry, GateSplitRecord, RoomPhase,
-    ServerMsg, StandingEntry, ViolationKind,
+    ServerMsg, StandingEntry, TrailPoint, ViolationKind,
 };
 pub use telemetry::{GameId, TelemetryError, TelemetrySnapshot, TelemetrySource};
 pub use track::{

@@ -85,6 +85,11 @@ pub trait TelemetrySource: Send {
 
     /// Human-readable source name for diagnostics/UI.
     fn source_name(&self) -> &'static str;
+
+    /// Optional human-readable vehicle name (`Brand Model`) read from game telemetry.
+    fn vehicle_name(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// Fast FNV-1a 64-bit hash for fixed C-string buffers from shared memory.

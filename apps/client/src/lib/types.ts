@@ -92,16 +92,24 @@ export interface GateSplitRecord {
   gear: number;
 }
 
+export interface TrailPoint {
+  x: number;
+  z: number;
+  speed_kph: number;
+}
+
 export interface FinalEntry {
   position: number;
   driver_id: string;
   name: string;
+  vehicle_name?: string | null;
   status: string;
   total_ms?: number | null;
   best_lap_ms?: number | null;
   drag_metrics?: DragMetrics | null;
   valid: boolean;
   invalid_reasons?: string[];
+  trail?: TrailPoint[];
 }
 
 export interface WidgetRect {
@@ -210,6 +218,7 @@ export interface HudSnapshot {
   sound_enabled: boolean;
   sound_event_seq: number;
   sound_event_kind: string;
+  detected_vehicle?: string | null;
 }
 
 export interface GameInstallStatus {

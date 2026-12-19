@@ -102,11 +102,20 @@ pub struct GateSplitRecord {
     pub gear: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TrailPoint {
+    pub x: f64,
+    pub z: f64,
+    pub speed_kph: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinalEntry {
     pub position: u16,
     pub driver_id: String,
     pub name: String,
+    #[serde(default)]
+    pub vehicle_name: Option<String>,
     pub status: DriverStatus,
     pub total_ms: Option<u64>,
     pub best_lap_ms: Option<u64>,
@@ -114,6 +123,8 @@ pub struct FinalEntry {
     pub valid: bool,
     #[serde(default)]
     pub invalid_reasons: Vec<String>,
+    #[serde(default)]
+    pub trail: Vec<TrailPoint>,
 }
 
 /// Messages sent from Desktop Client -> Live Timing Server over WebSocket.

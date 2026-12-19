@@ -433,10 +433,55 @@ fn import_track_json(
     Ok(track)
 }
 
+fn ws_url_to_http_history(ws_url: &str) -> Option<String> {
+    let trimmed = ws_url.trim().trim_end_matches('/');
+    let base = trimmed.strip_suffix("/ws").unwrap_or(trimmed);
+    if let Some(rest) = base.strip_prefix("wss://") {
+        Some(format!("https://{}/api/history", rest))
+    } else if let Some(rest) = base.strip_prefix("ws://") {
+        Some(format!("http://{}/api/history", rest))
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 async fn get_race_history() -> Result<Vec<RaceHistoryRecord>, String> {
-    let db = Database::open("draggy_local.db").map_err(|e| e.to_string())?;
-    db.list_race_history(40).await
+    let mut combined = match Database::open("draggy_local.db") {
+        Ok(db) => db.list_race_history(50).await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
+    // Also pull history from configured VPS server (if not localhost) so VPS races show up too
+    let settings = load_app_settings();
+    let url = settings.vps_server_url.trim();
+    if !url.is_empty() && !url.contains("127.0.0.1") && !url.contains("localhost") {
+        if let Some(http_url) = ws_url_to_http_history(url) {
+            if let Ok(client) = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+            {
+                if let Ok(resp) = client.get(&http_url).send().await {
+                    if let Ok(remote) = resp.json::<Vec<RaceHistoryRecord>>().await {
+                        for item in remote {
+                            let dup = combined.iter().any(|local| {
+                                local.room_code == item.room_code
+                                    && local.track_id == item.track_id
+                                    && local.finished_at.get(..16) == item.finished_at.get(..16)
+                            });
+                            if !dup {
+                                combined.push(item);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    combined.sort_by(|a, b| b.finished_at.cmp(&a.finished_at));
+    combined.truncate(50);
+    Ok(combined)
 }
 
 #[tauri::command]
@@ -568,6 +613,14 @@ fn create_drag_ahead(
     });
     rt.push_hud();
     Ok(track)
+}
+
+#[tauri::command]
+fn start_free_dragy(state: State<'_, AppStateWrapper>) {
+    let mut rt = state.0.lock().unwrap();
+    rt.start_free_dragy();
+    rt.log("INFO", "Включён свободный режим Free Dragy / Roll (без ворот)");
+    rt.push_hud();
 }
 
 #[tauri::command]
@@ -1084,6 +1137,7 @@ pub fn run() {
             get_race_history,
             set_telemetry_source,
             create_drag_ahead,
+            start_free_dragy,
             load_demo_track,
             reset_local_race,
             list_saved_tracks,
