@@ -285,16 +285,19 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                     }
 
-                    ClientMsg::Progress { lap, gate_idx, dist_to_next_m, speed_kph } => {
+                    ClientMsg::Progress { lap, gate_idx, dist_to_next_m, speed_kph, pos_x, pos_z, heading_rad } => {
                         if let Some(room) = &current_room {
                             let mut r = room.write().await;
                             if let Some(d) = r.drivers.get_mut(&driver_id) {
+                                d.pos_x = pos_x;
+                                d.pos_z = pos_z;
+                                d.heading_rad = heading_rad;
+                                d.speed_kph = speed_kph;
                                 if d.status == DriverStatus::Running || d.status == DriverStatus::Ready {
                                     d.status = DriverStatus::Running;
                                     d.lap = lap;
                                     d.gate_idx = gate_idx;
                                     d.dist_to_next_m = dist_to_next_m;
-                                    d.speed_kph = speed_kph;
                                 }
                             }
                         }

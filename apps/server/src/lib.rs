@@ -52,6 +52,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/tracks", get(list_tracks))
+        .route("/api/history", get(list_history))
         .route("/ws", get(ws::ws_handler))
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -64,6 +65,11 @@ async fn health() -> &'static str {
 async fn list_tracks(State(state): State<AppState>) -> Json<Vec<draggy_core::TrackConfig>> {
     let tracks = state.db.list_tracks().await.unwrap_or_default();
     Json(tracks)
+}
+
+async fn list_history(State(state): State<AppState>) -> Json<Vec<crate::db::RaceHistoryRecord>> {
+    let items = state.db.list_race_history(50).await.unwrap_or_default();
+    Json(items)
 }
 
 /// Start the DRAGGY Live Timing server (can be called from standalone binary OR embedded in desktop client).

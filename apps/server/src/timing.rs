@@ -16,6 +16,9 @@ pub struct DriverLiveState {
     pub gate_idx: u16,
     pub dist_to_next_m: f32,
     pub speed_kph: f32,
+    pub pos_x: f64,
+    pub pos_z: f64,
+    pub heading_rad: f32,
     pub last_lap_ms: Option<u64>,
     pub best_lap_ms: Option<u64>,
     pub total_ms: Option<u64>,
@@ -40,6 +43,9 @@ impl DriverLiveState {
             gate_idx: 0,
             dist_to_next_m: f32::MAX,
             speed_kph: 0.0,
+            pos_x: 0.0,
+            pos_z: 0.0,
+            heading_rad: 0.0,
             last_lap_ms: None,
             best_lap_ms: None,
             total_ms: None,
@@ -146,6 +152,9 @@ pub fn compute_standings(drivers: &[&DriverLiveState]) -> Vec<StandingEntry> {
             last_lap_ms: d.last_lap_ms,
             best_lap_ms: d.best_lap_ms,
             valid: d.valid,
+            pos_x: d.pos_x,
+            pos_z: d.pos_z,
+            heading_rad: d.heading_rad,
         });
     }
 

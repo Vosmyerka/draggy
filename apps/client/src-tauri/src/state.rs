@@ -19,6 +19,22 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+fn default_f32_one() -> f32 {
+    1.0
+}
+fn default_f32_opacity() -> f32 {
+    0.9
+}
+fn default_true() -> bool {
+    true
+}
+fn default_hotkey_hud() -> String {
+    "F9".into()
+}
+fn default_hotkey_gate() -> String {
+    "F10".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     /// "auto" (ATS->MPH, ETS2->KM/H) | "kph" | "mph"
@@ -29,6 +45,20 @@ pub struct AppSettings {
     pub room_code: String,
     #[serde(default)]
     pub github_repo: String,
+    #[serde(default = "default_f32_one")]
+    pub hud_scale: f32,
+    #[serde(default = "default_f32_opacity")]
+    pub hud_opacity: f32,
+    #[serde(default)]
+    pub auto_hide_hud: bool,
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    #[serde(default = "default_hotkey_hud")]
+    pub hotkey_hud: String,
+    #[serde(default = "default_hotkey_gate")]
+    pub hotkey_gate: String,
+    #[serde(default)]
+    pub discord_webhook: String,
 }
 
 impl Default for AppSettings {
@@ -40,6 +70,13 @@ impl Default for AppSettings {
             truck_label: "Kenworth W900".into(),
             room_code: "DRAG01".into(),
             github_repo: "Vosmyerka/draggy".into(),
+            hud_scale: 1.0,
+            hud_opacity: 0.9,
+            auto_hide_hud: false,
+            sound_enabled: true,
+            hotkey_hud: "F9".into(),
+            hotkey_gate: "F10".into(),
+            discord_webhook: String::new(),
         }
     }
 }
@@ -91,6 +128,7 @@ pub struct HudSnapshot {
     pub total_laps: u16,
     pub best_lap_ms: Option<u64>,
     pub last_sector_ms: Option<u64>,
+    pub last_delta_ms: Option<i64>,
     pub last_sector_pb: bool,
     pub drag_metrics: Option<DragMetrics>,
     /// 0 = hidden, 1..5 = red lights, 6 = GREEN!
@@ -119,6 +157,13 @@ pub struct HudSnapshot {
     pub gate_splits: Vec<GateSplitRecord>,
     pub final_results: Vec<FinalEntry>,
     pub widget_layout: HudWidgetLayout,
+    pub hud_scale: f32,
+    pub hud_opacity: f32,
+    pub auto_hide_hud: bool,
+    pub game_window_focused: bool,
+    pub sound_enabled: bool,
+    pub sound_event_seq: u64,
+    pub sound_event_kind: String,
 }
 
 impl Default for HudSnapshot {
@@ -143,6 +188,7 @@ impl Default for HudSnapshot {
             total_laps: 1,
             best_lap_ms: None,
             last_sector_ms: None,
+            last_delta_ms: None,
             last_sector_pb: false,
             drag_metrics: None,
             lights_active: 0,
@@ -170,6 +216,13 @@ impl Default for HudSnapshot {
             gate_splits: Vec::new(),
             final_results: Vec::new(),
             widget_layout: HudWidgetLayout::default(),
+            hud_scale: 1.0,
+            hud_opacity: 0.9,
+            auto_hide_hud: false,
+            game_window_focused: true,
+            sound_enabled: true,
+            sound_event_seq: 0,
+            sound_event_kind: String::new(),
         }
     }
 }
@@ -209,6 +262,9 @@ pub struct ClientRuntime {
     pub logs: VecDeque<String>,
     pub local_driver_name: String,
     pub local_invalid_reasons: Vec<String>,
+    pub discord_webhook: String,
+    pub hotkey_hud_code: String,
+    pub hotkey_gate_code: String,
 }
 
 impl ClientRuntime {
@@ -230,9 +286,17 @@ impl ClientRuntime {
             logs: VecDeque::with_capacity(400),
             local_driver_name: "Racer".into(),
             local_invalid_reasons: Vec::new(),
+            discord_webhook: String::new(),
+            hotkey_hud_code: "F9".into(),
+            hotkey_gate_code: "F10".into(),
         };
         rt.log("INFO", "DRAGGY клиент запущен");
         rt
+    }
+
+    pub fn emit_sound(&mut self, kind: &str) {
+        self.hud.sound_event_seq += 1;
+        self.hud.sound_event_kind = kind.to_string();
     }
 
     pub fn log(&mut self, level: &str, msg: impl AsRef<str>) {
@@ -257,6 +321,7 @@ impl ClientRuntime {
         self.hud.drag_metrics = None;
         self.hud.best_lap_ms = None;
         self.hud.last_sector_ms = None;
+        self.hud.last_delta_ms = None;
         self.hud.false_start = false;
         self.hud.last_violation = None;
         self.hud.race_state = "idle".into();
@@ -316,6 +381,50 @@ impl ClientRuntime {
     }
 }
 
+#[cfg(windows)]
+fn is_game_window_foreground() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        if ok == 0 {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+        path.ends_with("amtrucks.exe")
+            || path.ends_with("eurotrucks2.exe")
+            || path.ends_with("draggy.exe")
+            || path.ends_with("draggy-client.exe")
+    }
+}
+
+#[cfg(not(windows))]
+fn is_game_window_foreground() -> bool {
+    true
+}
+
 /// Spawn the dedicated 120 Hz telemetry OS thread (zero Tokio overhead, minimal CPU).
 pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
     std::thread::Builder::new()
@@ -358,6 +467,18 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                 {
                     let mut guard = runtime.lock().unwrap();
                     let rt = &mut *guard;
+
+                    // Poll foreground window at ~4 Hz when auto-hide HUD is enabled
+                    if tick_count % 30 == 0 && rt.hud.auto_hide_hud {
+                        let focused = is_game_window_foreground();
+                        if focused != rt.hud.game_window_focused {
+                            rt.hud.game_window_focused = focused;
+                            force_push = true;
+                        }
+                    } else if !rt.hud.auto_hide_hud && !rt.hud.game_window_focused {
+                        rt.hud.game_window_focused = true;
+                        force_push = true;
+                    }
                     // Update countdown lights visual state
                     let mut clear_countdown = false;
                     if let Some(cd) = &rt.countdown {
@@ -409,6 +530,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                             // Feed active race engine (skip if in Spectator / Judge mode)
                             let mut ws_msgs: Vec<ClientMsg> = Vec::new();
                             let mut log_warnings: Vec<String> = Vec::new();
+                            let mut pending_sound: Option<&'static str> = None;
                             if !rt.hud.spectator_mode {
                             match &mut rt.engine {
                                 ActiveEngine::Drag(eng) => {
@@ -420,6 +542,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                         match ev {
                                             DragEvent::FalseStart { .. } => {
                                                 rt.hud.false_start = true;
+                                                pending_sound = Some("false_start");
                                             }
                                             DragEvent::GateCrossed {
                                                 gate_idx,
@@ -428,6 +551,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                 speed_kph,
                                                 gear,
                                             } => {
+                                                pending_sound = Some("gate");
                                                 if rt.ws_out_tx.is_none() {
                                                     let gate_name = rt
                                                         .active_track
@@ -458,6 +582,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             }
                                             DragEvent::Finished { metrics, valid } => {
                                                 rt.hud.drag_metrics = Some(metrics.clone());
+                                                pending_sound = Some("finish");
                                                 if !valid {
                                                     let reasons = if rt.local_invalid_reasons.is_empty() {
                                                         "неизвестная причина".into()
@@ -512,6 +637,9 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             gate_idx: eng.next_gate_idx(),
                                             dist_to_next_m: eng.dist_to_next_gate_m(&snap),
                                             speed_kph: snap.speed_kph(),
+                                            pos_x: snap.pos_x,
+                                            pos_z: snap.pos_z,
+                                            heading_rad: snap.heading_rad,
                                         });
                                     }
                                 }
@@ -526,18 +654,22 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                         match ev {
                                             CircuitEvent::FalseStart { .. } => {
                                                 rt.hud.false_start = true;
+                                                pending_sound = Some("false_start");
                                             }
                                             CircuitEvent::GateCrossed {
                                                 lap,
                                                 gate_idx,
                                                 race_time_ms,
                                                 sector_ms,
+                                                delta_ms,
                                                 is_best_sector,
                                                 speed_kph,
                                                 gear,
                                             } => {
                                                 rt.hud.last_sector_ms = Some(sector_ms);
+                                                rt.hud.last_delta_ms = delta_ms;
                                                 rt.hud.last_sector_pb = is_best_sector;
+                                                pending_sound = Some(if is_best_sector { "pb" } else { "gate" });
                                                 if rt.ws_out_tx.is_none() {
                                                     let gate_name = rt
                                                         .active_track
@@ -571,6 +703,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                 best_lap_ms,
                                                 valid,
                                             } => {
+                                                pending_sound = Some("finish");
                                                 if !valid {
                                                     let reasons = if rt.local_invalid_reasons.is_empty() {
                                                         "неизвестная причина".into()
@@ -624,6 +757,9 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             gate_idx: eng.last_crossed_gate_idx(),
                                             dist_to_next_m: eng.dist_to_next_gate_m(&snap),
                                             speed_kph: snap.speed_kph(),
+                                            pos_x: snap.pos_x,
+                                            pos_z: snap.pos_z,
+                                            heading_rad: snap.heading_rad,
                                         });
                                     }
                                 }
@@ -631,6 +767,9 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                             }
                             }
 
+                            if let Some(s) = pending_sound {
+                                rt.emit_sound(s);
+                            }
                             for w in log_warnings {
                                 rt.log("WARN", w);
                             }

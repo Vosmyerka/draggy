@@ -2,12 +2,30 @@
   import { onMount, onDestroy } from 'svelte';
   import { invoke, Channel } from '@tauri-apps/api/core';
   import { formatMs, formatSpeed, type HudSnapshot, type HudWidgetLayout } from '../../lib/types';
+  import {
+    playFalseStart,
+    playFinish,
+    playGateSplit,
+    playLightGreen,
+    playLightRed,
+    playPersonalBest,
+  } from '../../lib/sound';
   import TrackMiniMap from '../../lib/TrackMiniMap.svelte';
 
   type WidgetKey = keyof HudWidgetLayout;
 
   let hud = $state<HudSnapshot | null>(null);
   let spd = $derived(formatSpeed(hud?.speed_kph, hud?.game, hud?.speed_unit));
+  let opponents = $derived(
+    (hud?.standings ?? []).filter((s) => s.driver_id !== hud?.my_driver_id),
+  );
+  let hiddenByFocus = $derived(
+    Boolean(hud?.auto_hide_hud && !hud?.game_window_focused && !hud?.overlay_edit_mode),
+  );
+  let hudScale = $derived(hud?.hud_scale ?? 1.0);
+  let hudOpacity = $derived(hud?.hud_opacity ?? 0.9);
+  let prevLights = 0;
+  let prevSoundSeq = 0;
 
   // Local reactive copy of widget positions so dragging is butter-smooth at 60fps
   let layout = $state<HudWidgetLayout>({
@@ -32,6 +50,26 @@
     channel.onmessage = (snap) => {
       if (unmounted) return;
       hud = snap;
+
+      // Web Audio cues for countdown lights & race events
+      if (snap.sound_enabled) {
+        if (snap.lights_active !== prevLights) {
+          if (snap.lights_active >= 1 && snap.lights_active <= 5) playLightRed();
+          else if (snap.lights_active === 6) playLightGreen();
+          prevLights = snap.lights_active;
+        }
+        if (snap.sound_event_seq !== prevSoundSeq && snap.sound_event_seq > 0) {
+          prevSoundSeq = snap.sound_event_seq;
+          if (snap.sound_event_kind === 'pb') playPersonalBest();
+          else if (snap.sound_event_kind === 'gate') playGateSplit();
+          else if (snap.sound_event_kind === 'finish') playFinish();
+          else if (snap.sound_event_kind === 'false_start') playFalseStart();
+        }
+      } else {
+        prevLights = snap.lights_active;
+        prevSoundSeq = snap.sound_event_seq;
+      }
+
       // Only overwrite local layout from backend when user is not actively dragging a widget
       if (!dragging && snap.widget_layout) {
         layout = {
@@ -111,9 +149,10 @@
 </script>
 
 <div
-  class="relative w-screen h-screen overflow-hidden select-none {hud?.overlay_edit_mode
+  class="relative w-screen h-screen overflow-hidden select-none transition-opacity duration-150 {hud?.overlay_edit_mode
     ? 'bg-zinc-950/25'
     : 'pointer-events-none'}"
+  style="opacity: {hiddenByFocus ? 0 : 1};"
   onpointermove={onDragMove}
   onpointerup={endDrag}
 >
@@ -142,7 +181,7 @@
   <!-- WIDGET 1: Countdown Lights -->
   {#if (hud?.overlay_edit_mode) || (layout.lights.visible && hud && (hud.lights_active > 0 || hud.false_start))}
     <div
-      style="left: {layout.lights.x}px; top: {layout.lights.y}px;"
+      style="left: {layout.lights.x}px; top: {layout.lights.y}px; transform: scale({hudScale}); transform-origin: top left; opacity: {hudOpacity};"
       class="absolute flex flex-col items-center gap-1.5 {hud?.overlay_edit_mode
         ? 'pointer-events-auto cursor-move rounded-2xl p-1.5 border-2 border-dashed border-amber-400/80 bg-zinc-950/40'
         : ''} {!layout.lights.visible && hud?.overlay_edit_mode ? 'opacity-40' : ''}"
@@ -184,7 +223,7 @@
   <!-- WIDGET 2: Live Standings -->
   {#if (hud?.overlay_edit_mode) || (layout.standings.visible && hud && hud.standings.length > 0)}
     <div
-      style="left: {layout.standings.x}px; top: {layout.standings.y}px;"
+      style="left: {layout.standings.x}px; top: {layout.standings.y}px; transform: scale({hudScale}); transform-origin: top left; opacity: {hudOpacity};"
       class="absolute w-72 {hud?.overlay_edit_mode
         ? 'pointer-events-auto cursor-move rounded-xl p-1 border-2 border-dashed border-amber-400/80 bg-zinc-950/40'
         : ''} {!layout.standings.visible && hud?.overlay_edit_mode ? 'opacity-40' : ''}"
@@ -238,7 +277,7 @@
   <!-- WIDGET 3: Track Mini-Map -->
   {#if (hud?.overlay_edit_mode) || (layout.minimap.visible && hud && (hud.map_gates.length > 0 || hud.recorder_active))}
     <div
-      style="left: {layout.minimap.x}px; top: {layout.minimap.y}px;"
+      style="left: {layout.minimap.x}px; top: {layout.minimap.y}px; transform: scale({hudScale}); transform-origin: top left; opacity: {hudOpacity};"
       class="absolute {hud?.overlay_edit_mode
         ? 'pointer-events-auto cursor-move rounded-xl p-1 border-2 border-dashed border-amber-400/80 bg-zinc-950/40'
         : ''} {!layout.minimap.visible && hud?.overlay_edit_mode ? 'opacity-40' : ''}"
@@ -264,6 +303,7 @@
         truckZ={hud?.pos_z ?? 0}
         headingRad={hud?.heading_rad ?? 0}
         showTruck={hud?.connected_telemetry ?? false}
+        {opponents}
         mode={hud?.track_mode ?? 'circuit'}
         size={148}
         compact={true}
@@ -274,7 +314,7 @@
   <!-- WIDGET 4: Speedometer & Dragy Timer Pod -->
   {#if (hud?.overlay_edit_mode) || layout.speedometer.visible}
     <div
-      style="left: {layout.speedometer.x}px; top: {layout.speedometer.y}px;"
+      style="left: {layout.speedometer.x}px; top: {layout.speedometer.y}px; transform: scale({hudScale}); transform-origin: top left; opacity: {hudOpacity};"
       class="absolute w-64 {hud?.overlay_edit_mode
         ? 'pointer-events-auto cursor-move rounded-xl p-1 border-2 border-dashed border-amber-400/80 bg-zinc-950/40'
         : ''} {!layout.speedometer.visible && hud?.overlay_edit_mode ? 'opacity-40' : ''}"
@@ -326,7 +366,19 @@
               </span>
             </div>
             <div class="bg-zinc-900/80 rounded px-2 py-1">
-              <span class="text-zinc-400 block text-[9px]">402m (1/4 MI)</span>
+              <span class="text-zinc-400 block text-[9px]">{spd.isMph ? '40–80 MPH' : '60–100 KM/H'}</span>
+              <span class="font-bold text-sky-300">
+                {formatMs(spd.isMph ? hud.drag_metrics.roll_40_80_mph_ms : hud.drag_metrics.roll_60_100_kph_ms)}
+              </span>
+            </div>
+            <div class="bg-zinc-900/80 rounded px-2 py-1">
+              <span class="text-zinc-400 block text-[9px]">60ft / 1/8 MI</span>
+              <span class="font-bold text-zinc-100">
+                {formatMs(hud.drag_metrics.sixty_ft_ms)} / {formatMs(hud.drag_metrics.eighth_mile_ms)}
+              </span>
+            </div>
+            <div class="bg-zinc-900/80 rounded px-2 py-1">
+              <span class="text-zinc-400 block text-[9px]">1/4 MI (402m)</span>
               <span class="font-bold text-amber-300">{formatMs(hud.drag_metrics.quarter_mile_ms)}</span>
             </div>
             <div class="bg-zinc-900/80 rounded px-2 py-1">
@@ -343,9 +395,17 @@
             </div>
           </div>
         {:else}
-          <div class="flex justify-between text-[11px] text-zinc-300">
-            <span>Best Lap: <strong class="text-emerald-400">{formatMs(hud?.best_lap_ms)}</strong></span>
-            {#if hud?.last_sector_ms != null}
+          <div class="flex justify-between items-center text-[11px] text-zinc-300">
+            <span>Best: <strong class="text-emerald-400">{formatMs(hud?.best_lap_ms)}</strong></span>
+            {#if hud?.last_delta_ms != null}
+              <span
+                class="px-1.5 py-0.5 rounded font-mono font-bold {hud.last_delta_ms <= 0
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-red-500/20 text-red-300'}"
+              >
+                {hud.last_delta_ms <= 0 ? '' : '+'}{formatMs(hud.last_delta_ms)}
+              </span>
+            {:else if hud?.last_sector_ms != null}
               <span class={hud.last_sector_pb ? 'text-purple-400 font-bold' : 'text-zinc-300'}>
                 SEC {formatMs(hud.last_sector_ms)}
               </span>

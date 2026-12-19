@@ -29,6 +29,7 @@ pub enum CircuitEvent {
         gate_idx: u16,
         race_time_ms: u64,
         sector_ms: u64,
+        delta_ms: Option<i64>,
         is_best_sector: bool,
         speed_kph: f32,
         gear: i32,
@@ -270,7 +271,10 @@ impl CircuitEngine {
                             cross.t_cross_ns.saturating_sub(self.last_gate_ns) / 1_000_000;
                         self.last_gate_ns = cross.t_cross_ns;
 
-                        let is_best_sector = match self.best_sectors_ms[self.expected_gate_idx] {
+                        let prev_best_sector = self.best_sectors_ms[self.expected_gate_idx];
+                        let delta_ms = prev_best_sector.map(|pb| sector_ms as i64 - pb as i64);
+
+                        let is_best_sector = match prev_best_sector {
                             None => {
                                 if self.current_lap_valid {
                                     self.best_sectors_ms[self.expected_gate_idx] = Some(sector_ms);
@@ -291,6 +295,7 @@ impl CircuitEngine {
                             gate_idx: expected_gate.index,
                             race_time_ms,
                             sector_ms,
+                            delta_ms,
                             is_best_sector,
                             speed_kph: cross.speed_mps * 3.6,
                             gear: snap.gear,

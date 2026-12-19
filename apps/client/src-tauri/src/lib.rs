@@ -10,6 +10,7 @@ use draggy_core::{
     ClientMsg, GameId, GameKind, Gate2D, GateKind, RaceMode, Regulations, StartType, StartZone,
     TrackConfig, TrackRecorder,
 };
+use draggy_server::db::{Database, RaceHistoryRecord};
 use draggy_server::{ServerConfig, start_server};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
@@ -119,19 +120,64 @@ fn get_settings() -> AppSettings {
     load_app_settings()
 }
 
+fn parse_hotkey_code(name: &str) -> Code {
+    match name.trim().to_ascii_uppercase().as_str() {
+        "F6" => Code::F6,
+        "F7" => Code::F7,
+        "F8" => Code::F8,
+        "F9" => Code::F9,
+        "F10" => Code::F10,
+        "F11" => Code::F11,
+        "F12" => Code::F12,
+        "INSERT" => Code::Insert,
+        "HOME" => Code::Home,
+        "PAGEUP" => Code::PageUp,
+        "PAGEDOWN" => Code::PageDown,
+        _ => Code::F9,
+    }
+}
+
+fn register_user_hotkeys(app: &AppHandle, hud_key: &str, gate_key: &str) {
+    let _ = app.global_shortcut().unregister_all();
+    let _ = app
+        .global_shortcut()
+        .register(Shortcut::new(None, parse_hotkey_code(hud_key)));
+    if !gate_key.eq_ignore_ascii_case(hud_key) {
+        let _ = app
+            .global_shortcut()
+            .register(Shortcut::new(None, parse_hotkey_code(gate_key)));
+    }
+}
+
 #[tauri::command]
-fn save_settings(state: State<'_, AppStateWrapper>, settings: AppSettings) -> AppSettings {
+fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppStateWrapper>,
+    settings: AppSettings,
+) -> AppSettings {
     persist_app_settings(&settings);
+    register_user_hotkeys(&app, &settings.hotkey_hud, &settings.hotkey_gate);
     let mut rt = state.0.lock().unwrap();
     rt.hud.speed_unit = settings.speed_unit.clone();
+    rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
+    rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
+    rt.hud.auto_hide_hud = settings.auto_hide_hud;
+    rt.hud.sound_enabled = settings.sound_enabled;
+    rt.discord_webhook = settings.discord_webhook.trim().to_string();
+    rt.hotkey_hud_code = settings.hotkey_hud.clone();
+    rt.hotkey_gate_code = settings.hotkey_gate.clone();
     if !settings.driver_name.trim().is_empty() {
         rt.local_driver_name = settings.driver_name.trim().to_string();
     }
+    let scale_pct = rt.hud.hud_scale * 100.0;
     rt.log(
         "INFO",
         format!(
-            "Настройки сохранены (единицы: {}, VPS: {})",
-            settings.speed_unit, settings.vps_server_url
+            "Настройки сохранены (ед: {}, масштаб: {:.0}%, хоткеи: {}/{})",
+            settings.speed_unit,
+            scale_pct,
+            settings.hotkey_hud,
+            settings.hotkey_gate
         ),
     );
     rt.push_hud();
@@ -197,10 +243,15 @@ async fn start_local_server(
     let bind_addr: SocketAddr = format!("0.0.0.0:{}", port)
         .parse()
         .map_err(|e| format!("invalid port: {}", e))?;
+    let discord_webhook = {
+        let s = load_app_settings();
+        let w = s.discord_webhook.trim().to_string();
+        if w.is_empty() { None } else { Some(w) }
+    };
     let handle = start_server(ServerConfig {
         bind_addr,
         db_path: PathBuf::from("draggy_local.db"),
-        discord_webhook: None,
+        discord_webhook,
     })
     .await
     .map_err(|e| {
@@ -293,6 +344,99 @@ fn disconnect_room(state: State<'_, AppStateWrapper>) {
     rt.hud.drivers.clear();
     rt.log("INFO", "Отключено от комнаты");
     rt.push_hud();
+}
+
+#[tauri::command]
+fn set_ready(state: State<'_, AppStateWrapper>, ready: bool) {
+    let rt = state.0.lock().unwrap();
+    rt.send_ws(ClientMsg::SetReady { ready });
+}
+
+#[tauri::command]
+fn delete_saved_track(state: State<'_, AppStateWrapper>, track_id: String) -> Result<(), String> {
+    let candidates = [
+        format!("tracks/{}.json", track_id),
+        format!("../../../tracks/{}.json", track_id),
+    ];
+    let mut deleted = false;
+    for path in candidates {
+        if std::path::Path::new(&path).exists() {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+            deleted = true;
+        }
+    }
+    if deleted {
+        state
+            .0
+            .lock()
+            .unwrap()
+            .log("INFO", format!("Трасса {} удалена", track_id));
+        Ok(())
+    } else {
+        Err("Файл трассы не найден".into())
+    }
+}
+
+#[tauri::command]
+fn save_edited_track(
+    state: State<'_, AppStateWrapper>,
+    mut track: TrackConfig,
+) -> Result<TrackConfig, String> {
+    // Re-index gates sequentially 0..N-1 after any inserts/deletes/reorders
+    for (i, gate) in track.gates.iter_mut().enumerate() {
+        gate.index = i as u16;
+    }
+    track.validate()?;
+    let _ = std::fs::create_dir_all("tracks");
+    let json = serde_json::to_string_pretty(&track).map_err(|e| e.to_string())?;
+    let file_path = format!("tracks/{}.json", track.id);
+    std::fs::write(&file_path, json).map_err(|e| format!("Ошибка записи трассы: {}", e))?;
+
+    let mut rt = state.0.lock().unwrap();
+    rt.log(
+        "INFO",
+        format!(
+            "Трасса «{}» обновлена и сохранена ({} ворот)",
+            track.name,
+            track.gates.len()
+        ),
+    );
+    rt.set_track(track.clone());
+    rt.send_ws(ClientMsg::HostSetTrack {
+        track: track.clone(),
+    });
+    rt.push_hud();
+    Ok(track)
+}
+
+#[tauri::command]
+fn import_track_json(
+    state: State<'_, AppStateWrapper>,
+    json: String,
+) -> Result<TrackConfig, String> {
+    let mut track: TrackConfig =
+        serde_json::from_str(&json).map_err(|e| format!("Некорректный JSON трассы: {}", e))?;
+    for (i, gate) in track.gates.iter_mut().enumerate() {
+        gate.index = i as u16;
+    }
+    track.validate()?;
+    let _ = std::fs::create_dir_all("tracks");
+    let pretty = serde_json::to_string_pretty(&track).map_err(|e| e.to_string())?;
+    std::fs::write(format!("tracks/{}.json", track.id), pretty).map_err(|e| e.to_string())?;
+    let mut rt = state.0.lock().unwrap();
+    rt.log("INFO", format!("Импортирована трасса «{}»", track.name));
+    rt.set_track(track.clone());
+    rt.send_ws(ClientMsg::HostSetTrack {
+        track: track.clone(),
+    });
+    rt.push_hud();
+    Ok(track)
+}
+
+#[tauri::command]
+async fn get_race_history() -> Result<Vec<RaceHistoryRecord>, String> {
+    let db = Database::open("draggy_local.db").map_err(|e| e.to_string())?;
+    db.list_race_history(40).await
 }
 
 #[tauri::command]
@@ -813,12 +957,19 @@ async fn install_scs_plugin(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = Arc::new(Mutex::new(ClientRuntime::new()));
-    // Load saved user settings (speed unit, driver name) on startup
+    // Load saved user settings on startup
     {
         let settings = load_app_settings();
         let mut rt = runtime.lock().unwrap();
         rt.hud.speed_unit = settings.speed_unit;
+        rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
+        rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
+        rt.hud.auto_hide_hud = settings.auto_hide_hud;
+        rt.hud.sound_enabled = settings.sound_enabled;
         rt.local_driver_name = settings.driver_name;
+        rt.discord_webhook = settings.discord_webhook;
+        rt.hotkey_hud_code = settings.hotkey_hud;
+        rt.hotkey_gate_code = settings.hotkey_gate;
     }
     spawn_telemetry_thread(runtime.clone());
 
@@ -831,13 +982,18 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        if shortcut.key == Code::F9 {
+                        let (hud_code, gate_code, rec_active) = {
+                            let rt = runtime_for_shortcut.lock().unwrap();
+                            (
+                                parse_hotkey_code(&rt.hotkey_hud_code),
+                                parse_hotkey_code(&rt.hotkey_gate_code),
+                                rt.recorder.is_some(),
+                            )
+                        };
+                        if shortcut.key == hud_code {
                             apply_overlay_edit_mode(app, &runtime_for_shortcut);
-                        } else if shortcut.key == Code::F10 {
-                            let active = { runtime_for_shortcut.lock().unwrap().recorder.is_some() };
-                            if active {
-                                let _ = do_recorder_add_gate(&runtime_for_shortcut);
-                            }
+                        } else if shortcut.key == gate_code && rec_active {
+                            let _ = do_recorder_add_gate(&runtime_for_shortcut);
                         }
                     }
                 })
@@ -895,9 +1051,12 @@ pub fn run() {
                 }
             }
 
-            // Register global F9 (HUD edit/lock) and F10 (drop Track Recorder gate in-game)
-            let _ = app.global_shortcut().register(Shortcut::new(None, Code::F9));
-            let _ = app.global_shortcut().register(Shortcut::new(None, Code::F10));
+            // Register user-configured global hotkeys (default F9 / F10)
+            let (hk_hud, hk_gate) = {
+                let rt = runtime_for_setup.lock().unwrap();
+                (rt.hotkey_hud_code.clone(), rt.hotkey_gate_code.clone())
+            };
+            register_user_hotkeys(app.handle(), &hk_hud, &hk_gate);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -915,9 +1074,14 @@ pub fn run() {
             stop_local_server,
             connect_room,
             disconnect_room,
+            set_ready,
             set_spectator_mode,
             transfer_admin,
             kick_driver,
+            delete_saved_track,
+            save_edited_track,
+            import_track_json,
+            get_race_history,
             set_telemetry_source,
             create_drag_ahead,
             load_demo_track,

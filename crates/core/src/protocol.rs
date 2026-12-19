@@ -39,8 +39,18 @@ pub struct DragMetrics {
     pub reaction_ms: Option<u64>,
     pub zero_to_100_kph_ms: Option<u64>,
     pub zero_to_60_mph_ms: Option<u64>,
+    #[serde(default)]
+    pub sixty_ft_ms: Option<u64>,
+    #[serde(default)]
+    pub eighth_mile_ms: Option<u64>,
+    #[serde(default)]
+    pub eighth_mile_trap_kph: Option<f32>,
     pub quarter_mile_ms: Option<u64>,
     pub quarter_mile_trap_kph: Option<f32>,
+    #[serde(default)]
+    pub roll_60_100_kph_ms: Option<u64>,
+    #[serde(default)]
+    pub roll_40_80_mph_ms: Option<u64>,
     pub max_speed_kph: f32,
     pub elevation_delta_m: f32,
 }
@@ -71,6 +81,12 @@ pub struct StandingEntry {
     pub last_lap_ms: Option<u64>,
     pub best_lap_ms: Option<u64>,
     pub valid: bool,
+    #[serde(default)]
+    pub pos_x: f64,
+    #[serde(default)]
+    pub pos_z: f64,
+    #[serde(default)]
+    pub heading_rad: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +156,12 @@ pub enum ClientMsg {
         gate_idx: u16,
         dist_to_next_m: f32,
         speed_kph: f32,
+        #[serde(default)]
+        pos_x: f64,
+        #[serde(default)]
+        pos_z: f64,
+        #[serde(default)]
+        heading_rad: f32,
     },
     /// Sent immediately upon interpolated gate crossing.
     GateCrossed {

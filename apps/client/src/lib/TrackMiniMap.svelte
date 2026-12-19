@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Gate2D, Vec2 } from './types';
+  import type { Gate2D, StandingEntry, Vec2 } from './types';
 
   interface Props {
     gates: Gate2D[];
@@ -8,6 +8,7 @@
     truckZ: number;
     headingRad: number;
     showTruck?: boolean;
+    opponents?: StandingEntry[];
     mode?: string | null;
     size?: number;
     compact?: boolean;
@@ -20,10 +21,13 @@
     truckZ = 0,
     headingRad = 0,
     showTruck = true,
+    opponents = [],
     mode = 'circuit',
     size = 180,
     compact = false,
   }: Props = $props();
+
+  const OPP_COLORS = ['#38bdf8', '#a78bfa', '#f472b6', '#4ade80', '#fb923c', '#2dd4bf'];
 
   const PAD = 16;
 
@@ -174,6 +178,19 @@
           font-weight="700"
         >
           {g.kind === 'start_finish' ? 'S/F' : g.kind === 'finish' ? 'FIN' : `G${g.index}`}
+        </text>
+      {/if}
+    {/each}
+
+    <!-- Live Opponents on Track -->
+    {#each opponents as opp, i}
+      {#if (opp.pos_x ?? 0) !== 0 || (opp.pos_z ?? 0) !== 0}
+        {@const ox = px(opp.pos_x ?? 0)}
+        {@const oy = pz(opp.pos_z ?? 0)}
+        {@const oc = OPP_COLORS[i % OPP_COLORS.length]}
+        <circle cx={ox} cy={oy} r="4" fill={oc} stroke="#09090b" stroke-width="1.2" />
+        <text x={ox + 5} y={oy + 3} fill={oc} font-size="8" font-weight="700">
+          {opp.name.slice(0, 6)}
         </text>
       {/if}
     {/each}

@@ -41,8 +41,13 @@ export interface DragMetrics {
   reaction_ms?: number | null;
   zero_to_100_kph_ms?: number | null;
   zero_to_60_mph_ms?: number | null;
+  sixty_ft_ms?: number | null;
+  eighth_mile_ms?: number | null;
+  eighth_mile_trap_kph?: number | null;
   quarter_mile_ms?: number | null;
   quarter_mile_trap_kph?: number | null;
+  roll_60_100_kph_ms?: number | null;
+  roll_40_80_mph_ms?: number | null;
   max_speed_kph: number;
   elevation_delta_m: number;
 }
@@ -70,6 +75,9 @@ export interface StandingEntry {
   last_lap_ms?: number | null;
   best_lap_ms?: number | null;
   valid: boolean;
+  pos_x?: number;
+  pos_z?: number;
+  heading_rad?: number;
 }
 
 export interface GateSplitRecord {
@@ -116,6 +124,22 @@ export interface AppSettings {
   truck_label: string;
   room_code: string;
   github_repo: string;
+  hud_scale: number;
+  hud_opacity: number;
+  auto_hide_hud: boolean;
+  sound_enabled: boolean;
+  hotkey_hud: string;
+  hotkey_gate: string;
+  discord_webhook: string;
+}
+
+export interface RaceHistoryRecord {
+  id: number;
+  room_code: string;
+  track_id: string;
+  track_name: string;
+  finished_at: string;
+  results: FinalEntry[];
 }
 
 export interface UpdateInfo {
@@ -147,6 +171,7 @@ export interface HudSnapshot {
   total_laps: number;
   best_lap_ms?: number | null;
   last_sector_ms?: number | null;
+  last_delta_ms?: number | null;
   last_sector_pb: boolean;
   drag_metrics?: DragMetrics | null;
   lights_active: number; // 0..5 red lights, 6 = GREEN!
@@ -178,6 +203,13 @@ export interface HudSnapshot {
   gate_splits: GateSplitRecord[];
   final_results: FinalEntry[];
   widget_layout: HudWidgetLayout;
+  hud_scale: number;
+  hud_opacity: number;
+  auto_hide_hud: boolean;
+  game_window_focused: boolean;
+  sound_enabled: boolean;
+  sound_event_seq: number;
+  sound_event_kind: string;
 }
 
 export interface GameInstallStatus {

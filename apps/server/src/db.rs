@@ -3,6 +3,17 @@ use std::sync::Arc;
 
 use draggy_core::{FinalEntry, TrackConfig};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RaceHistoryRecord {
+    pub id: i64,
+    pub room_code: String,
+    pub track_id: String,
+    pub track_name: String,
+    pub finished_at: String,
+    pub results: Vec<FinalEntry>,
+}
 
 #[derive(Clone)]
 pub struct Database {
@@ -111,6 +122,40 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
             Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    pub async fn list_race_history(&self, limit: u32) -> Result<Vec<RaceHistoryRecord>, String> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::open(&*path).map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, room_code, track_id, track_name, finished_at, results_json
+                     FROM race_results ORDER BY id DESC LIMIT ?1",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![limit], |row| {
+                    let results_json: String = row.get(5)?;
+                    let results = serde_json::from_str(&results_json).unwrap_or_default();
+                    Ok(RaceHistoryRecord {
+                        id: row.get(0)?,
+                        room_code: row.get(1)?,
+                        track_id: row.get(2)?,
+                        track_name: row.get(3)?,
+                        finished_at: row.get(4)?,
+                        results,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            let mut list = Vec::new();
+            for r in rows.flatten() {
+                list.push(r);
+            }
+            Ok(list)
         })
         .await
         .map_err(|e| e.to_string())?
