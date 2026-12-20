@@ -147,7 +147,10 @@ export interface AppSettings {
   hud_opacity: number;
   auto_hide_hud: boolean;
   sound_enabled: boolean;
+  sound_volume: number;
+  lights_style: 'f1' | 'drag_tree';
   hotkey_hud: string;
+  hotkey_toggle_hud: string;
   hotkey_gate: string;
   hotkey_lights: string;
   hotkey_reset: string;
@@ -229,11 +232,16 @@ export interface HudSnapshot {
   auto_hide_hud: boolean;
   game_window_focused: boolean;
   sound_enabled: boolean;
+  sound_volume?: number;
+  lights_style?: 'f1' | 'drag_tree' | string;
   sound_event_seq: number;
   sound_event_kind: string;
   detected_vehicle?: string | null;
   ghost_delta_ms?: number | null;
+  ghost_pos_x?: number | null;
+  ghost_pos_z?: number | null;
   free_dragy_target_m?: number;
+  free_dragy_dist_m?: number;
 }
 
 export interface GameInstallStatus {
@@ -243,6 +251,27 @@ export interface GameInstallStatus {
   dll_installed: boolean;
   dll_path: string | null;
   source: 'manual' | 'registry' | 'steam_vdf' | 'not_found';
+}
+
+export function formatRaceState(state?: string | null): string {
+  if (!state) return 'ГОТОВ';
+  switch (state.toLowerCase()) {
+    case 'idle':
+      return 'ГОТОВ';
+    case 'waitingforstartline':
+      return 'ЖДЁТ СТАРТ';
+    case 'countdown':
+      return 'СВЕТОФОР';
+    case 'staged':
+      return 'STAGED';
+    case 'racing':
+    case 'running':
+      return 'ЗАЕЗД';
+    case 'finished':
+      return 'ФИНИШ';
+    default:
+      return state.toUpperCase();
+  }
 }
 
 export function formatSpeed(

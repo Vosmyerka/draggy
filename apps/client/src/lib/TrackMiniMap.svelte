@@ -9,6 +9,7 @@
     headingRad: number;
     showTruck?: boolean;
     opponents?: StandingEntry[];
+    ghostPos?: Vec2 | null;
     mode?: string | null;
     size?: number;
     compact?: boolean;
@@ -22,6 +23,7 @@
     headingRad = 0,
     showTruck = true,
     opponents = [],
+    ghostPos = null,
     mode = 'circuit',
     size = 180,
     compact = false,
@@ -194,6 +196,27 @@
         </text>
       {/if}
     {/each}
+
+    <!-- Live PB Ghost Dot (translucent violet-white marker) -->
+    {#if ghostPos}
+      <circle
+        cx={px(ghostPos.x)}
+        cy={pz(ghostPos.z)}
+        r="5"
+        fill="rgba(192, 132, 252, 0.78)"
+        stroke="#ffffff"
+        stroke-width="1.3"
+      />
+      <text
+        x={px(ghostPos.x) + 6}
+        y={pz(ghostPos.z) + 3}
+        fill="#d8b4fe"
+        font-size="8"
+        font-weight="700"
+      >
+        PB
+      </text>
+    {/if}
 
     <!-- Live Truck Arrow (only when telemetry is connected) -->
     {#if showTruck}

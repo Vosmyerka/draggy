@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { invoke, Channel } from '@tauri-apps/api/core';
-  import { formatMs, formatSpeed, type HudSnapshot, type HudWidgetLayout } from '../../lib/types';
+  import {
+    formatMs,
+    formatRaceState,
+    formatSpeed,
+    type HudSnapshot,
+    type HudWidgetLayout,
+  } from '../../lib/types';
   import {
     playFalseStart,
     playFinish,
@@ -9,6 +15,7 @@
     playLightGreen,
     playLightRed,
     playPersonalBest,
+    setSoundVolume,
   } from '../../lib/sound';
   import TrackMiniMap from '../../lib/TrackMiniMap.svelte';
 
@@ -52,6 +59,7 @@
       hud = snap;
 
       // Web Audio cues for countdown lights & race events
+      setSoundVolume(snap.sound_volume ?? 0.7);
       if (snap.sound_enabled) {
         if (snap.lights_active !== prevLights) {
           if (snap.lights_active >= 1 && snap.lights_active <= 5) playLightRed();
@@ -200,17 +208,43 @@
         </div>
       {/if}
 
-      <div class="px-4 py-2.5 rounded-2xl bg-zinc-950/90 border border-zinc-700/80 shadow-2xl flex items-center gap-2.5">
-        {#each [1, 2, 3, 4, 5] as idx}
-          <div
-            class="w-6 h-6 rounded-full border-2 transition-colors {hud?.lights_active === 6
-              ? 'bg-emerald-400 border-emerald-200 shadow-[0_0_14px_#34d399]'
-              : (hud?.lights_active ?? 0) >= idx || (hud?.overlay_edit_mode && idx <= 3)
-                ? 'bg-red-500 border-red-300 shadow-[0_0_14px_#ef4444]'
-                : 'bg-zinc-800 border-zinc-700'}"
-          ></div>
-        {/each}
-      </div>
+      {#if hud?.lights_style === 'drag_tree'}
+        <!-- Authentic Drag Christmas Tree (Stage + 3 Yellow -> Green / Foul Red) -->
+        <div class="px-3.5 py-2.5 rounded-2xl bg-zinc-950/92 border border-zinc-700/80 shadow-2xl flex flex-col items-center gap-1.5">
+          <div class="flex items-center gap-2 pb-1 border-b border-zinc-800">
+            <div class="w-2.5 h-2.5 rounded-full bg-amber-300 shadow-[0_0_8px_#fcd34d]"></div>
+            <span class="text-[9px] font-bold text-zinc-400 tracking-widest">STAGE</span>
+            <div class="w-2.5 h-2.5 rounded-full bg-amber-300 shadow-[0_0_8px_#fcd34d]"></div>
+          </div>
+          {#each [1, 2, 3] as stage}
+            {@const lit =
+              hud?.lights_active !== 6 &&
+              ((stage === 1 && ((hud?.lights_active ?? 0) >= 1 || hud?.overlay_edit_mode)) ||
+                (stage === 2 && ((hud?.lights_active ?? 0) >= 3 || hud?.overlay_edit_mode)) ||
+                (stage === 3 && (hud?.lights_active ?? 0) >= 5))}
+            <div class="flex items-center gap-3">
+              <div class="w-5 h-5 rounded-full border-2 transition-colors {lit ? 'bg-amber-400 border-amber-200 shadow-[0_0_14px_#fbbf24]' : 'bg-zinc-800 border-zinc-700'}"></div>
+              <div class="w-5 h-5 rounded-full border-2 transition-colors {lit ? 'bg-amber-400 border-amber-200 shadow-[0_0_14px_#fbbf24]' : 'bg-zinc-800 border-zinc-700'}"></div>
+            </div>
+          {/each}
+          <div class="flex items-center gap-3 pt-0.5">
+            <div class="w-6 h-6 rounded-full border-2 transition-colors {hud?.lights_active === 6 && !hud?.false_start ? 'bg-emerald-400 border-emerald-200 shadow-[0_0_16px_#34d399]' : 'bg-zinc-800 border-zinc-700'}"></div>
+            <div class="w-6 h-6 rounded-full border-2 transition-colors {hud?.false_start ? 'bg-red-500 border-red-300 shadow-[0_0_16px_#ef4444]' : 'bg-zinc-800 border-zinc-700'}"></div>
+          </div>
+        </div>
+      {:else}
+        <div class="px-4 py-2.5 rounded-2xl bg-zinc-950/90 border border-zinc-700/80 shadow-2xl flex items-center gap-2.5">
+          {#each [1, 2, 3, 4, 5] as idx}
+            <div
+              class="w-6 h-6 rounded-full border-2 transition-colors {hud?.lights_active === 6
+                ? 'bg-emerald-400 border-emerald-200 shadow-[0_0_14px_#34d399]'
+                : (hud?.lights_active ?? 0) >= idx || (hud?.overlay_edit_mode && idx <= 3)
+                  ? 'bg-red-500 border-red-300 shadow-[0_0_14px_#ef4444]'
+                  : 'bg-zinc-800 border-zinc-700'}"
+            ></div>
+          {/each}
+        </div>
+      {/if}
 
       {#if hud?.false_start}
         <div class="px-3 py-1 rounded-lg bg-red-600/95 text-white font-black text-xs tracking-wider shadow-lg">
@@ -304,6 +338,9 @@
         headingRad={hud?.heading_rad ?? 0}
         showTruck={hud?.connected_telemetry ?? false}
         {opponents}
+        ghostPos={hud?.ghost_pos_x != null && hud?.ghost_pos_z != null && (hud.race_state === 'racing' || hud.race_state === 'running')
+          ? { x: hud.ghost_pos_x, z: hud.ghost_pos_z }
+          : null}
         mode={hud?.track_mode ?? 'circuit'}
         size={148}
         compact={true}
@@ -345,7 +382,7 @@
             <div class="text-xl font-black leading-none text-emerald-400">
               {formatMs(hud?.elapsed_ms ?? 0)}
             </div>
-            <div class="text-[10px] text-zinc-400 uppercase">{hud?.race_state ?? 'IDLE'}</div>
+            <div class="text-[10px] text-zinc-400 uppercase">{formatRaceState(hud?.race_state)}</div>
           </div>
         </div>
 
@@ -357,13 +394,30 @@
           ></div>
         </div>
 
-        {#if hud?.ghost_delta_ms != null}
+        {#if hud?.ghost_delta_ms != null && (hud.race_state === 'racing' || hud.race_state === 'running')}
           <div
             class="mb-2 px-2 py-1 rounded-lg text-center text-xs font-black tracking-wide {hud.ghost_delta_ms <= 0
               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
               : 'bg-red-500/20 text-red-300 border border-red-500/40'}"
           >
             GHOST {hud.ghost_delta_ms <= 0 ? '-' : '+'}{(Math.abs(hud.ghost_delta_ms) / 1000).toFixed(3)}s
+          </div>
+        {/if}
+
+        {#if hud?.track_mode === 'free_dragy' && (hud.free_dragy_dist_m ?? 0) > 0}
+          <div class="mb-2 space-y-1">
+            <div class="flex justify-between text-[10px] text-zinc-400 font-mono">
+              <span>ДИСТАНЦИЯ</span>
+              <span class="text-amber-300 font-bold">
+                {Math.min(Math.round(hud.free_dragy_dist_m ?? 0), Math.round(hud.free_dragy_target_m ?? 402))} / {Math.round(hud.free_dragy_target_m ?? 402)} м
+              </span>
+            </div>
+            <div class="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden">
+              <div
+                class="h-full bg-amber-400 transition-all duration-75"
+                style="width: {Math.min(100, ((hud.free_dragy_dist_m ?? 0) / Math.max(1, hud.free_dragy_target_m ?? 402)) * 100)}%"
+              ></div>
+            </div>
           </div>
         {/if}
 
@@ -403,8 +457,14 @@
                 {hud.drag_metrics.elevation_delta_m >= 0 ? '+' : ''}{hud.drag_metrics.elevation_delta_m.toFixed(1)}m
               </span>
             </div>
+            {#if hud.drag_metrics.reaction_ms != null}
+              <div class="col-span-2 bg-amber-500/15 border border-amber-500/30 rounded px-2 py-1 flex justify-between items-center">
+                <span class="text-amber-300 text-[9px] font-bold">REACTION TIME</span>
+                <span class="font-bold text-amber-200">{formatMs(hud.drag_metrics.reaction_ms)}</span>
+              </div>
+            {/if}
           </div>
-        {:else}
+        {:else if hud?.best_lap_ms != null || hud?.last_delta_ms != null || hud?.last_sector_ms != null}
           <div class="flex justify-between items-center text-[11px] text-zinc-300">
             <span>Best: <strong class="text-emerald-400">{formatMs(hud?.best_lap_ms)}</strong></span>
             {#if hud?.last_delta_ms != null}

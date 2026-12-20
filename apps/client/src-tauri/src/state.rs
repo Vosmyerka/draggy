@@ -29,8 +29,17 @@ fn default_f32_opacity() -> f32 {
 fn default_true() -> bool {
     true
 }
+fn default_f32_volume() -> f32 {
+    0.7
+}
+fn default_lights_style() -> String {
+    "f1".into()
+}
 fn default_hotkey_hud() -> String {
     "F9".into()
+}
+fn default_hotkey_toggle_hud() -> String {
+    "F6".into()
 }
 fn default_hotkey_gate() -> String {
     "F10".into()
@@ -60,8 +69,14 @@ pub struct AppSettings {
     pub auto_hide_hud: bool,
     #[serde(default = "default_true")]
     pub sound_enabled: bool,
+    #[serde(default = "default_f32_volume")]
+    pub sound_volume: f32,
+    #[serde(default = "default_lights_style")]
+    pub lights_style: String,
     #[serde(default = "default_hotkey_hud")]
     pub hotkey_hud: String,
+    #[serde(default = "default_hotkey_toggle_hud")]
+    pub hotkey_toggle_hud: String,
     #[serde(default = "default_hotkey_gate")]
     pub hotkey_gate: String,
     #[serde(default = "default_hotkey_lights")]
@@ -85,7 +100,10 @@ impl Default for AppSettings {
             hud_opacity: 0.9,
             auto_hide_hud: false,
             sound_enabled: true,
+            sound_volume: 0.7,
+            lights_style: "f1".into(),
             hotkey_hud: "F9".into(),
+            hotkey_toggle_hud: "F6".into(),
             hotkey_gate: "F10".into(),
             hotkey_lights: "F7".into(),
             hotkey_reset: "F8".into(),
@@ -175,12 +193,17 @@ pub struct HudSnapshot {
     pub auto_hide_hud: bool,
     pub game_window_focused: bool,
     pub sound_enabled: bool,
+    pub sound_volume: f32,
+    pub lights_style: String,
     pub sound_event_seq: u64,
     pub sound_event_kind: String,
     pub detected_vehicle: Option<String>,
     /// Live Ghost Delta vs personal best on this track (negative = faster/ahead, positive = slower/behind).
     pub ghost_delta_ms: Option<i64>,
+    pub ghost_pos_x: Option<f64>,
+    pub ghost_pos_z: Option<f64>,
     pub free_dragy_target_m: f64,
+    pub free_dragy_dist_m: f64,
 }
 
 impl Default for HudSnapshot {
@@ -238,13 +261,32 @@ impl Default for HudSnapshot {
             auto_hide_hud: false,
             game_window_focused: true,
             sound_enabled: true,
+            sound_volume: 0.7,
+            lights_style: "f1".into(),
             sound_event_seq: 0,
             sound_event_kind: String::new(),
             detected_vehicle: None,
             ghost_delta_ms: None,
+            ghost_pos_x: None,
+            ghost_pos_z: None,
             free_dragy_target_m: 402.336,
+            free_dragy_dist_m: 0.0,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct GhostSample {
+    pub dist_m: f64,
+    pub elapsed_ms: u64,
+    pub x: f64,
+    pub z: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedGhostTrace {
+    pub best_ms: u64,
+    pub samples: Vec<GhostSample>,
 }
 
 pub enum ActiveEngine {
@@ -285,6 +327,7 @@ pub struct ClientRuntime {
     pub local_invalid_reasons: Vec<String>,
     pub discord_webhook: String,
     pub hotkey_hud_code: String,
+    pub hotkey_toggle_hud_code: String,
     pub hotkey_gate_code: String,
     pub hotkey_lights_code: String,
     pub hotkey_reset_code: String,
@@ -292,11 +335,11 @@ pub struct ClientRuntime {
     pub current_trail: Vec<TrailPoint>,
     pub last_room_track: Option<TrackConfig>,
     pub free_dragy_target_m: f64,
-    // Live Ghost Delta state
+    // Live Ghost Delta state (persisted to Documents\DRAGGY\ghosts.json)
     pub ghost_prev_pos: Option<(f64, f64)>,
     pub ghost_dist_m: f64,
-    pub current_ghost_samples: Vec<(f64, u64)>,
-    pub best_ghost_traces: HashMap<String, (u64, Vec<(f64, u64)>)>,
+    pub current_ghost_samples: Vec<GhostSample>,
+    pub best_ghost_traces: HashMap<String, SavedGhostTrace>,
 }
 
 impl ClientRuntime {
@@ -320,6 +363,7 @@ impl ClientRuntime {
             local_invalid_reasons: Vec::new(),
             discord_webhook: String::new(),
             hotkey_hud_code: "F9".into(),
+            hotkey_toggle_hud_code: "F6".into(),
             hotkey_gate_code: "F10".into(),
             hotkey_lights_code: "F7".into(),
             hotkey_reset_code: "F8".into(),
@@ -330,10 +374,27 @@ impl ClientRuntime {
             ghost_prev_pos: None,
             ghost_dist_m: 0.0,
             current_ghost_samples: Vec::with_capacity(512),
-            best_ghost_traces: HashMap::new(),
+            best_ghost_traces: Self::load_saved_ghosts(),
         };
         rt.log("INFO", "DRAGGY клиент запущен");
         rt
+    }
+
+    fn load_saved_ghosts() -> HashMap<String, SavedGhostTrace> {
+        std::fs::read_to_string(crate::paths::ghosts_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn persist_saved_ghosts(&self) {
+        let map = self.best_ghost_traces.clone();
+        let path = crate::paths::ghosts_path();
+        std::thread::spawn(move || {
+            if let Ok(json) = serde_json::to_string(&map) {
+                let _ = std::fs::write(path, json);
+            }
+        });
     }
 
     /// Record a breadcrumb trail point with dynamic decimation so long tracks NEVER cut off before Finish.
@@ -382,6 +443,8 @@ impl ClientRuntime {
         self.ghost_dist_m = 0.0;
         self.current_ghost_samples.clear();
         self.hud.ghost_delta_ms = None;
+        self.hud.ghost_pos_x = None;
+        self.hud.ghost_pos_z = None;
     }
 
     pub fn update_ghost_delta(&mut self, snap: &TelemetrySnapshot, elapsed_ms: u64) {
@@ -395,29 +458,57 @@ impl ClientRuntime {
 
         let should_sample = match self.current_ghost_samples.last() {
             None => true,
-            Some((last_d, _)) => self.ghost_dist_m - last_d >= 5.0,
+            Some(last) => self.ghost_dist_m - last.dist_m >= 5.0,
         };
         if should_sample && self.current_ghost_samples.len() < 4000 {
-            self.current_ghost_samples.push((self.ghost_dist_m, elapsed_ms));
+            self.current_ghost_samples.push(GhostSample {
+                dist_m: self.ghost_dist_m,
+                elapsed_ms,
+                x: snap.pos_x,
+                z: snap.pos_z,
+            });
         }
 
         let key = self.active_ghost_key();
-        if let Some((_, pb_trace)) = self.best_ghost_traces.get(&key) {
+        if let Some(saved) = self.best_ghost_traces.get(&key) {
+            let pb_trace = &saved.samples;
             if pb_trace.len() >= 2 {
+                // 1. Distance-based delta (how many ms ahead/behind PB at current distance)
                 let d = self.ghost_dist_m;
-                let idx = pb_trace.partition_point(|(pd, _)| *pd < d);
+                let idx = pb_trace.partition_point(|s| s.dist_m < d);
                 let pb_ms = if idx == 0 {
-                    Some(pb_trace[0].1)
+                    Some(pb_trace[0].elapsed_ms)
                 } else if idx < pb_trace.len() {
-                    let (d0, t0) = pb_trace[idx - 1];
-                    let (d1, t1) = pb_trace[idx];
-                    let span = (d1 - d0).max(1e-6);
-                    let alpha = ((d - d0) / span).clamp(0.0, 1.0);
-                    Some(t0 + ((t1.saturating_sub(t0)) as f64 * alpha).round() as u64)
+                    let s0 = pb_trace[idx - 1];
+                    let s1 = pb_trace[idx];
+                    let span = (s1.dist_m - s0.dist_m).max(1e-6);
+                    let alpha = ((d - s0.dist_m) / span).clamp(0.0, 1.0);
+                    Some(
+                        s0.elapsed_ms
+                            + ((s1.elapsed_ms.saturating_sub(s0.elapsed_ms)) as f64 * alpha)
+                                .round() as u64,
+                    )
                 } else {
                     None
                 };
                 self.hud.ghost_delta_ms = pb_ms.map(|pb| elapsed_ms as i64 - pb as i64);
+
+                // 2. Time-based Ghost position (where PB car WAS at `elapsed_ms`) for MiniMap dot!
+                let tidx = pb_trace.partition_point(|s| s.elapsed_ms < elapsed_ms);
+                if tidx == 0 {
+                    self.hud.ghost_pos_x = Some(pb_trace[0].x);
+                    self.hud.ghost_pos_z = Some(pb_trace[0].z);
+                } else if tidx < pb_trace.len() {
+                    let s0 = pb_trace[tidx - 1];
+                    let s1 = pb_trace[tidx];
+                    let span = s1.elapsed_ms.saturating_sub(s0.elapsed_ms).max(1) as f64;
+                    let alpha = ((elapsed_ms.saturating_sub(s0.elapsed_ms)) as f64 / span).clamp(0.0, 1.0);
+                    self.hud.ghost_pos_x = Some(s0.x + (s1.x - s0.x) * alpha);
+                    self.hud.ghost_pos_z = Some(s0.z + (s1.z - s0.z) * alpha);
+                } else if let Some(last) = pb_trace.last() {
+                    self.hud.ghost_pos_x = Some(last.x);
+                    self.hud.ghost_pos_z = Some(last.z);
+                }
             }
         }
     }
@@ -429,12 +520,26 @@ impl ClientRuntime {
         let key = self.active_ghost_key();
         let is_better = match self.best_ghost_traces.get(&key) {
             None => true,
-            Some((best_ms, _)) => run_time_ms < *best_ms,
+            Some(saved) => run_time_ms < saved.best_ms,
         };
         if is_better {
             let mut trace = self.current_ghost_samples.clone();
-            trace.push((self.ghost_dist_m, run_time_ms));
-            self.best_ghost_traces.insert(key, (run_time_ms, trace));
+            if let Some(last) = trace.last().copied() {
+                trace.push(GhostSample {
+                    dist_m: self.ghost_dist_m,
+                    elapsed_ms: run_time_ms,
+                    x: last.x,
+                    z: last.z,
+                });
+            }
+            self.best_ghost_traces.insert(
+                key,
+                SavedGhostTrace {
+                    best_ms: run_time_ms,
+                    samples: trace,
+                },
+            );
+            self.persist_saved_ghosts();
         }
     }
 
@@ -458,6 +563,7 @@ impl ClientRuntime {
         self.hud.track_name = Some(format!("Free Dragy / Roll · {}", dist_label));
         self.hud.track_mode = Some("free_dragy".into());
         self.hud.free_dragy_target_m = clamped;
+        self.hud.free_dragy_dist_m = 0.0;
         self.hud.total_laps = 1;
         self.hud.drag_metrics = None;
         self.hud.best_lap_ms = None;
@@ -522,6 +628,7 @@ impl ClientRuntime {
         self.hud.gate_splits.clear();
         self.hud.final_results.clear();
         self.current_trail.clear();
+        self.reset_ghost_run();
 
         self.engine = match track.mode {
             RaceMode::Drag => ActiveEngine::Drag(DragEngine::new(track.clone())),
@@ -552,6 +659,7 @@ impl ClientRuntime {
             ActiveEngine::None => {}
         }
         self.current_trail.clear();
+        self.reset_ghost_run();
         self.countdown = Some(CountdownVisual {
             started_at: now,
             green_at,
@@ -1158,6 +1266,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                     let events = eng.update(&snap);
                                     rt.hud.race_state = eng.status_label().into();
                                     rt.hud.elapsed_ms = eng.elapsed_ms(snap.t_mono_ns);
+                                    rt.hud.free_dragy_dist_m = eng.distance_m();
                                     if matches!(eng.state(), draggy_core::FreeDragyState::Running) {
                                         should_record_trail = true;
                                         should_update_ghost = true;
@@ -1417,6 +1526,7 @@ pub async fn connect_ws_room(
                                             rt.hud.race_state = "idle".into();
                                             rt.hud.gate_splits.clear();
                                             rt.hud.final_results.clear();
+                                            rt.reset_ghost_run();
                                         }
                                     } else if let Some(t) = track {
                                         let track_changed_on_server =
@@ -1460,6 +1570,7 @@ pub async fn connect_ws_room(
                                         rt.hud.elapsed_ms = 0;
                                         rt.hud.lights_active = 0;
                                         rt.countdown = None;
+                                        rt.reset_ghost_run();
                                     }
                                     rt.push_hud();
                                 }

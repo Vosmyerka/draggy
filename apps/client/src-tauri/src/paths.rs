@@ -91,6 +91,10 @@ pub fn game_paths_path() -> PathBuf {
     data_dir().join("draggy_game_paths.json")
 }
 
+pub fn ghosts_path() -> PathBuf {
+    data_dir().join("ghosts.json")
+}
+
 fn copy_if_missing(src: &Path, dst: &Path) {
     if src.exists() && !dst.exists() && src != dst {
         let _ = std::fs::copy(src, dst);

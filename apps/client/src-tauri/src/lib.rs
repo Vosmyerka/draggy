@@ -16,7 +16,7 @@ use draggy_server::db::{Database, RaceHistoryRecord};
 use draggy_server::{ServerConfig, start_server};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::plugin_installer::GameInstallStatus;
 use crate::state::{
@@ -137,39 +137,144 @@ fn get_settings() -> AppSettings {
     load_app_settings()
 }
 
-fn parse_hotkey_code(name: &str) -> Code {
-    match name.trim().to_ascii_uppercase().as_str() {
-        "F6" => Code::F6,
-        "F7" => Code::F7,
-        "F8" => Code::F8,
-        "F9" => Code::F9,
-        "F10" => Code::F10,
-        "F11" => Code::F11,
-        "F12" => Code::F12,
-        "INSERT" => Code::Insert,
-        "HOME" => Code::Home,
-        "PAGEUP" => Code::PageUp,
-        "PAGEDOWN" => Code::PageDown,
-        _ => Code::F9,
+fn parse_key_code(token: &str) -> Option<Code> {
+    match token.trim().to_ascii_uppercase().as_str() {
+        "F1" => Some(Code::F1),
+        "F2" => Some(Code::F2),
+        "F3" => Some(Code::F3),
+        "F4" => Some(Code::F4),
+        "F5" => Some(Code::F5),
+        "F6" => Some(Code::F6),
+        "F7" => Some(Code::F7),
+        "F8" => Some(Code::F8),
+        "F9" => Some(Code::F9),
+        "F10" => Some(Code::F10),
+        "F11" => Some(Code::F11),
+        "F12" => Some(Code::F12),
+        "A" | "KEYA" => Some(Code::KeyA),
+        "B" | "KEYB" => Some(Code::KeyB),
+        "C" | "KEYC" => Some(Code::KeyC),
+        "D" | "KEYD" => Some(Code::KeyD),
+        "E" | "KEYE" => Some(Code::KeyE),
+        "F" | "KEYF" => Some(Code::KeyF),
+        "G" | "KEYG" => Some(Code::KeyG),
+        "H" | "KEYH" => Some(Code::KeyH),
+        "I" | "KEYI" => Some(Code::KeyI),
+        "J" | "KEYJ" => Some(Code::KeyJ),
+        "K" | "KEYK" => Some(Code::KeyK),
+        "L" | "KEYL" => Some(Code::KeyL),
+        "M" | "KEYM" => Some(Code::KeyM),
+        "N" | "KEYN" => Some(Code::KeyN),
+        "O" | "KEYO" => Some(Code::KeyO),
+        "P" | "KEYP" => Some(Code::KeyP),
+        "Q" | "KEYQ" => Some(Code::KeyQ),
+        "R" | "KEYR" => Some(Code::KeyR),
+        "S" | "KEYS" => Some(Code::KeyS),
+        "T" | "KEYT" => Some(Code::KeyT),
+        "U" | "KEYU" => Some(Code::KeyU),
+        "V" | "KEYV" => Some(Code::KeyV),
+        "W" | "KEYW" => Some(Code::KeyW),
+        "X" | "KEYX" => Some(Code::KeyX),
+        "Y" | "KEYY" => Some(Code::KeyY),
+        "Z" | "KEYZ" => Some(Code::KeyZ),
+        "0" | "DIGIT0" => Some(Code::Digit0),
+        "1" | "DIGIT1" => Some(Code::Digit1),
+        "2" | "DIGIT2" => Some(Code::Digit2),
+        "3" | "DIGIT3" => Some(Code::Digit3),
+        "4" | "DIGIT4" => Some(Code::Digit4),
+        "5" | "DIGIT5" => Some(Code::Digit5),
+        "6" | "DIGIT6" => Some(Code::Digit6),
+        "7" | "DIGIT7" => Some(Code::Digit7),
+        "8" | "DIGIT8" => Some(Code::Digit8),
+        "9" | "DIGIT9" => Some(Code::Digit9),
+        "NUMPAD0" | "NUM0" => Some(Code::Numpad0),
+        "NUMPAD1" | "NUM1" => Some(Code::Numpad1),
+        "NUMPAD2" | "NUM2" => Some(Code::Numpad2),
+        "NUMPAD3" | "NUM3" => Some(Code::Numpad3),
+        "NUMPAD4" | "NUM4" => Some(Code::Numpad4),
+        "NUMPAD5" | "NUM5" => Some(Code::Numpad5),
+        "NUMPAD6" | "NUM6" => Some(Code::Numpad6),
+        "NUMPAD7" | "NUM7" => Some(Code::Numpad7),
+        "NUMPAD8" | "NUM8" => Some(Code::Numpad8),
+        "NUMPAD9" | "NUM9" => Some(Code::Numpad9),
+        "NUMPADADD" | "NUM+" => Some(Code::NumpadAdd),
+        "NUMPADSUBTRACT" | "NUM-" => Some(Code::NumpadSubtract),
+        "NUMPADMULTIPLY" | "NUM*" => Some(Code::NumpadMultiply),
+        "NUMPADDIVIDE" | "NUM/" => Some(Code::NumpadDivide),
+        "NUMPADDECIMAL" | "NUM." => Some(Code::NumpadDecimal),
+        "INSERT" => Some(Code::Insert),
+        "DELETE" => Some(Code::Delete),
+        "HOME" => Some(Code::Home),
+        "END" => Some(Code::End),
+        "PAGEUP" => Some(Code::PageUp),
+        "PAGEDOWN" => Some(Code::PageDown),
+        "BACKQUOTE" | "`" | "~" => Some(Code::Backquote),
+        "MINUS" | "-" => Some(Code::Minus),
+        "EQUAL" | "=" => Some(Code::Equal),
+        "BRACKETLEFT" | "[" => Some(Code::BracketLeft),
+        "BRACKETRIGHT" | "]" => Some(Code::BracketRight),
+        "BACKSLASH" | "\\" => Some(Code::Backslash),
+        "SEMICOLON" | ";" => Some(Code::Semicolon),
+        "QUOTE" | "'" => Some(Code::Quote),
+        "COMMA" | "," => Some(Code::Comma),
+        "PERIOD" | "." => Some(Code::Period),
+        "SLASH" | "/" => Some(Code::Slash),
+        "SPACE" => Some(Code::Space),
+        "TAB" => Some(Code::Tab),
+        "PAUSE" => Some(Code::Pause),
+        "SCROLLLOCK" => Some(Code::ScrollLock),
+        "ARROWUP" | "UP" => Some(Code::ArrowUp),
+        "ARROWDOWN" | "DOWN" => Some(Code::ArrowDown),
+        "ARROWLEFT" | "LEFT" => Some(Code::ArrowLeft),
+        "ARROWRIGHT" | "RIGHT" => Some(Code::ArrowRight),
+        _ => None,
     }
+}
+
+/// Parse any user shortcut string like `"F9"`, `"Numpad0"`, `"Ctrl+H"`, `"Alt+Shift+R"`.
+/// Empty string returns `None` (unbound).
+fn parse_user_shortcut(raw: &str) -> Option<Shortcut> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut mods = Modifiers::empty();
+    let mut key: Option<Code> = None;
+    for part in trimmed.split('+') {
+        let p = part.trim();
+        match p.to_ascii_uppercase().as_str() {
+            "CTRL" | "CONTROL" => mods |= Modifiers::CONTROL,
+            "ALT" => mods |= Modifiers::ALT,
+            "SHIFT" => mods |= Modifiers::SHIFT,
+            "SUPER" | "WIN" | "META" => mods |= Modifiers::SUPER,
+            _ => {
+                if let Some(c) = parse_key_code(p) {
+                    key = Some(c);
+                }
+            }
+        }
+    }
+    let code = key?;
+    let mods_opt = if mods.is_empty() { None } else { Some(mods) };
+    Some(Shortcut::new(mods_opt, code))
 }
 
 fn register_user_hotkeys(
     app: &AppHandle,
     hud_key: &str,
+    toggle_hud_key: &str,
     gate_key: &str,
     lights_key: &str,
     reset_key: &str,
 ) {
     let _ = app.global_shortcut().unregister_all();
-    let mut seen: Vec<Code> = Vec::new();
-    for raw in [hud_key, gate_key, lights_key, reset_key] {
-        let code = parse_hotkey_code(raw);
-        if !seen.contains(&code) {
-            seen.push(code);
-            let _ = app
-                .global_shortcut()
-                .register(Shortcut::new(None, code));
+    let mut seen: Vec<Shortcut> = Vec::new();
+    for raw in [hud_key, toggle_hud_key, gate_key, lights_key, reset_key] {
+        if let Some(sc) = parse_user_shortcut(raw) {
+            if !seen.contains(&sc) {
+                seen.push(sc);
+                let _ = app.global_shortcut().register(sc);
+            }
         }
     }
 }
@@ -184,6 +289,7 @@ fn save_settings(
     register_user_hotkeys(
         &app,
         &settings.hotkey_hud,
+        &settings.hotkey_toggle_hud,
         &settings.hotkey_gate,
         &settings.hotkey_lights,
         &settings.hotkey_reset,
@@ -194,8 +300,11 @@ fn save_settings(
     rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
     rt.hud.auto_hide_hud = settings.auto_hide_hud;
     rt.hud.sound_enabled = settings.sound_enabled;
+    rt.hud.sound_volume = settings.sound_volume.clamp(0.0, 1.0);
+    rt.hud.lights_style = settings.lights_style.clone();
     rt.discord_webhook = settings.discord_webhook.trim().to_string();
     rt.hotkey_hud_code = settings.hotkey_hud.clone();
+    rt.hotkey_toggle_hud_code = settings.hotkey_toggle_hud.clone();
     rt.hotkey_gate_code = settings.hotkey_gate.clone();
     rt.hotkey_lights_code = settings.hotkey_lights.clone();
     rt.hotkey_reset_code = settings.hotkey_reset.clone();
@@ -206,11 +315,12 @@ fn save_settings(
     rt.log(
         "INFO",
         format!(
-            "Настройки сохранены (ед: {}, масштаб: {:.0}%, хоткеи: {}/{}/{}/{})",
+            "Настройки сохранены (ед: {}, масштаб: {:.0}%, хоткеи: {}/{}/{}/{}/{})",
             settings.speed_unit,
             scale_pct,
             settings.hotkey_lights,
             settings.hotkey_reset,
+            settings.hotkey_toggle_hud,
             settings.hotkey_hud,
             settings.hotkey_gate
         ),
@@ -545,6 +655,18 @@ async fn get_race_history() -> Result<Vec<RaceHistoryRecord>, String> {
 }
 
 #[tauri::command]
+async fn delete_race_history_item(id: i64) -> Result<(), String> {
+    let db = Database::open(&state::local_db_path()).map_err(|e| e.to_string())?;
+    db.delete_race_history(id).await
+}
+
+#[tauri::command]
+async fn clear_invalid_history() -> Result<usize, String> {
+    let db = Database::open(&state::local_db_path()).map_err(|e| e.to_string())?;
+    db.delete_invalid_race_history().await
+}
+
+#[tauri::command]
 fn set_spectator_mode(state: State<'_, AppStateWrapper>, spectator: bool) {
     let mut rt = state.0.lock().unwrap();
     rt.hud.spectator_mode = spectator;
@@ -723,6 +845,7 @@ fn do_reset_race(runtime: &Arc<Mutex<ClientRuntime>>) -> Result<(), String> {
             rt.hud.race_state = "idle".into();
             rt.hud.gate_splits.clear();
             rt.hud.final_results.clear();
+            rt.reset_ghost_run();
         }
         rt.push_hud();
         return Ok(());
@@ -825,9 +948,8 @@ fn host_start_countdown(state: State<'_, AppStateWrapper>, delay_ms: u32) -> Res
     do_start_countdown(&state.0, delay_ms)
 }
 
-#[tauri::command]
-fn toggle_overlay_visible(app: AppHandle, state: State<'_, AppStateWrapper>) -> bool {
-    let mut rt = state.0.lock().unwrap();
+fn do_toggle_overlay_visible(app: &AppHandle, runtime: &Arc<Mutex<ClientRuntime>>) -> bool {
+    let mut rt = runtime.lock().unwrap();
     rt.overlay_visible = !rt.overlay_visible;
     if let Some(win) = app.get_webview_window("overlay") {
         if rt.overlay_visible {
@@ -837,6 +959,11 @@ fn toggle_overlay_visible(app: AppHandle, state: State<'_, AppStateWrapper>) -> 
         }
     }
     rt.overlay_visible
+}
+
+#[tauri::command]
+fn toggle_overlay_visible(app: AppHandle, state: State<'_, AppStateWrapper>) -> bool {
+    do_toggle_overlay_visible(&app, &state.0)
 }
 
 fn apply_overlay_edit_mode(app: &AppHandle, runtime: &Arc<Mutex<ClientRuntime>>) {
@@ -1106,9 +1233,12 @@ pub fn run() {
         rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
         rt.hud.auto_hide_hud = settings.auto_hide_hud;
         rt.hud.sound_enabled = settings.sound_enabled;
+        rt.hud.sound_volume = settings.sound_volume.clamp(0.0, 1.0);
+        rt.hud.lights_style = settings.lights_style;
         rt.local_driver_name = settings.driver_name;
         rt.discord_webhook = settings.discord_webhook;
         rt.hotkey_hud_code = settings.hotkey_hud;
+        rt.hotkey_toggle_hud_code = settings.hotkey_toggle_hud;
         rt.hotkey_gate_code = settings.hotkey_gate;
         rt.hotkey_lights_code = settings.hotkey_lights;
         rt.hotkey_reset_code = settings.hotkey_reset;
@@ -1125,23 +1255,26 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        let (hud_code, gate_code, lights_code, reset_code, rec_active) = {
+                        let (hud_sc, toggle_hud_sc, gate_sc, lights_sc, reset_sc, rec_active) = {
                             let rt = runtime_for_shortcut.lock().unwrap();
                             (
-                                parse_hotkey_code(&rt.hotkey_hud_code),
-                                parse_hotkey_code(&rt.hotkey_gate_code),
-                                parse_hotkey_code(&rt.hotkey_lights_code),
-                                parse_hotkey_code(&rt.hotkey_reset_code),
+                                parse_user_shortcut(&rt.hotkey_hud_code),
+                                parse_user_shortcut(&rt.hotkey_toggle_hud_code),
+                                parse_user_shortcut(&rt.hotkey_gate_code),
+                                parse_user_shortcut(&rt.hotkey_lights_code),
+                                parse_user_shortcut(&rt.hotkey_reset_code),
                                 rt.recorder.is_some(),
                             )
                         };
-                        if shortcut.key == hud_code {
+                        if hud_sc.as_ref() == Some(shortcut) {
                             apply_overlay_edit_mode(app, &runtime_for_shortcut);
-                        } else if shortcut.key == gate_code && rec_active {
+                        } else if toggle_hud_sc.as_ref() == Some(shortcut) {
+                            do_toggle_overlay_visible(app, &runtime_for_shortcut);
+                        } else if gate_sc.as_ref() == Some(shortcut) && rec_active {
                             let _ = do_recorder_add_gate(&runtime_for_shortcut);
-                        } else if shortcut.key == lights_code {
+                        } else if lights_sc.as_ref() == Some(shortcut) {
                             let _ = do_start_countdown(&runtime_for_shortcut, 5000);
-                        } else if shortcut.key == reset_code {
+                        } else if reset_sc.as_ref() == Some(shortcut) {
                             let _ = do_reset_race(&runtime_for_shortcut);
                         }
                     }
@@ -1200,17 +1333,25 @@ pub fn run() {
                 }
             }
 
-            // Register user-configured global hotkeys (default F7/F8/F9/F10)
-            let (hk_hud, hk_gate, hk_lights, hk_reset) = {
+            // Register user-configured global hotkeys
+            let (hk_hud, hk_toggle_hud, hk_gate, hk_lights, hk_reset) = {
                 let rt = runtime_for_setup.lock().unwrap();
                 (
                     rt.hotkey_hud_code.clone(),
+                    rt.hotkey_toggle_hud_code.clone(),
                     rt.hotkey_gate_code.clone(),
                     rt.hotkey_lights_code.clone(),
                     rt.hotkey_reset_code.clone(),
                 )
             };
-            register_user_hotkeys(app.handle(), &hk_hud, &hk_gate, &hk_lights, &hk_reset);
+            register_user_hotkeys(
+                app.handle(),
+                &hk_hud,
+                &hk_toggle_hud,
+                &hk_gate,
+                &hk_lights,
+                &hk_reset,
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1238,6 +1379,8 @@ pub fn run() {
             save_edited_track,
             import_track_json,
             get_race_history,
+            delete_race_history_item,
+            clear_invalid_history,
             set_telemetry_source,
             create_drag_ahead,
             start_free_dragy,

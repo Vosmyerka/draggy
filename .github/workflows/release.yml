@@ -20,9 +20,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'npm'
+          cache-dependency-path: apps/client/package-lock.json
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Build Svelte 5 frontend
         working-directory: apps/client
@@ -31,9 +38,7 @@ jobs:
           npm run build
 
       - name: Build release binaries
-        run: |
-          cargo build --release -p draggy-server
-          cargo build --release -p draggy-client --features tauri/custom-protocol
+        run: cargo build --release -p draggy-server -p draggy-client --features tauri/custom-protocol
 
       - name: Prepare release assets
         shell: pwsh

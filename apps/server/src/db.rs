@@ -160,4 +160,46 @@ impl Database {
         .await
         .map_err(|e| e.to_string())?
     }
+
+    pub async fn delete_race_history(&self, id: i64) -> Result<(), String> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::open(&*path).map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM race_results WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Delete all local history rows where every driver result is invalid (`valid == false`).
+    pub async fn delete_invalid_race_history(&self) -> Result<usize, String> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::open(&*path).map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare("SELECT id, results_json FROM race_results")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            let mut to_delete: Vec<i64> = Vec::new();
+            for r in rows.flatten() {
+                if let Ok(entries) = serde_json::from_str::<Vec<FinalEntry>>(&r.1) {
+                    if !entries.is_empty() && entries.iter().all(|e| !e.valid) {
+                        to_delete.push(r.0);
+                    }
+                }
+            }
+            drop(stmt);
+            let count = to_delete.len();
+            for id in to_delete {
+                let _ = conn.execute("DELETE FROM race_results WHERE id = ?1", params![id]);
+            }
+            Ok(count)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
 }

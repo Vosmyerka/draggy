@@ -1,4 +1,9 @@
 let audioCtx: AudioContext | null = null;
+let masterVolume = 0.7;
+
+export function setSoundVolume(vol: number) {
+  masterVolume = Math.max(0, Math.min(1, vol));
+}
 
 function getCtx(): AudioContext | null {
   try {
@@ -15,15 +20,17 @@ function getCtx(): AudioContext | null {
 }
 
 function tone(freq: number, durationSec: number, gainPeak = 0.14, type: OscillatorType = 'sine', delaySec = 0) {
+  if (masterVolume <= 0.001) return;
   const ctx = getCtx();
   if (!ctx) return;
+  const scaled = Math.max(0.002, gainPeak * masterVolume * 1.4);
   const now = ctx.currentTime + delaySec;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = type;
   osc.frequency.setValueAtTime(freq, now);
   gain.gain.setValueAtTime(0.001, now);
-  gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.01);
+  gain.gain.exponentialRampToValueAtTime(scaled, now + 0.01);
   gain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
   osc.connect(gain);
   gain.connect(ctx.destination);
