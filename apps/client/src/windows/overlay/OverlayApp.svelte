@@ -357,6 +357,16 @@
           ></div>
         </div>
 
+        {#if hud?.ghost_delta_ms != null}
+          <div
+            class="mb-2 px-2 py-1 rounded-lg text-center text-xs font-black tracking-wide {hud.ghost_delta_ms <= 0
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+              : 'bg-red-500/20 text-red-300 border border-red-500/40'}"
+          >
+            GHOST {hud.ghost_delta_ms <= 0 ? '-' : '+'}{(Math.abs(hud.ghost_delta_ms) / 1000).toFixed(3)}s
+          </div>
+        {/if}
+
         {#if hud?.drag_metrics}
           <div class="grid grid-cols-2 gap-1.5 text-[11px]">
             <div class="bg-zinc-900/80 rounded px-2 py-1">

@@ -15,12 +15,14 @@
   import TrackMiniMap from '../../lib/TrackMiniMap.svelte';
   import TrackEditor from '../../lib/TrackEditor.svelte';
   import TrailMap from '../../lib/TrailMap.svelte';
+  import CompareRuns, { type CompareRunItem } from '../../lib/CompareRuns.svelte';
+  import { exportDragyResultCardPng } from '../../lib/exportCard';
 
   type Section = 'setup' | 'mode' | 'track' | 'race' | 'history' | 'hud' | 'settings' | 'logs';
   type SessionMode = 'solo' | 'multiplayer';
   type MpRole = 'host' | 'join';
   type TrackSubTab = 'quick_drag' | 'free_dragy' | 'saved' | 'record';
-  type HistorySubTab = 'all' | 'records';
+  type HistorySubTab = 'all' | 'records' | 'compare';
 
   let section = $state<Section>('setup');
   let sessionMode = $state<SessionMode>('solo');
@@ -28,6 +30,8 @@
   let trackTab = $state<TrackSubTab>('quick_drag');
   let historyTab = $state<HistorySubTab>('all');
   let expandedHistoryKey = $state<string | null>(null);
+  let compareSelection = $state<CompareRunItem[]>([]);
+  let freeDragyDistanceM = $state<number>(402.336);
 
   let hud = $state<HudSnapshot | null>(null);
   let spd = $derived(formatSpeed(hud?.speed_kph, hud?.game, hud?.speed_unit));
@@ -59,7 +63,10 @@
   let soundEnabled = $state(true);
   let hotkeyHud = $state('F9');
   let hotkeyGate = $state('F10');
+  let hotkeyLights = $state('F7');
+  let hotkeyReset = $state('F8');
   let discordWebhook = $state('');
+  let dataDirPath = $state('Documents\\DRAGGY');
   let myReady = $state(false);
   let editingTrack = $state<TrackConfig | null>(null);
   let showImportJson = $state(false);
@@ -204,7 +211,12 @@
       soundEnabled = saved.sound_enabled ?? true;
       hotkeyHud = saved.hotkey_hud || 'F9';
       hotkeyGate = saved.hotkey_gate || 'F10';
+      hotkeyLights = saved.hotkey_lights || 'F7';
+      hotkeyReset = saved.hotkey_reset || 'F8';
       discordWebhook = saved.discord_webhook ?? '';
+      try {
+        dataDirPath = await invoke<string>('get_data_dir');
+      } catch (_) {}
       await refreshPlugins();
       await refreshLogs();
       savedTracks = await invoke<TrackConfig[]>('list_saved_tracks');
@@ -293,6 +305,8 @@
           sound_enabled: soundEnabled,
           hotkey_hud: hotkeyHud,
           hotkey_gate: hotkeyGate,
+          hotkey_lights: hotkeyLights,
+          hotkey_reset: hotkeyReset,
           discord_webhook: discordWebhook.trim(),
         },
       });
@@ -491,11 +505,29 @@
     statusMsg = 'Локальный сервер остановлен';
   }
 
-  async function startFreeDragy() {
+  function toggleCompareRun(item: CompareRunItem) {
+    const exists = compareSelection.findIndex((x) => x.id === item.id);
+    if (exists >= 0) {
+      compareSelection = compareSelection.filter((x) => x.id !== item.id);
+    } else if (compareSelection.length >= 2) {
+      compareSelection = [compareSelection[1], item];
+    } else {
+      compareSelection = [...compareSelection, item];
+    }
+  }
+
+  async function copyObsUrl() {
+    await navigator.clipboard.writeText('http://127.0.0.1:7789/obs');
+    statusMsg = 'URL для OBS Browser Source скопирован: http://127.0.0.1:7789/obs';
+  }
+
+  async function startFreeDragy(distM?: number) {
     errorMsg = null;
+    const target = distM ?? freeDragyDistanceM;
+    freeDragyDistanceM = target;
     try {
-      await invoke('start_free_dragy');
-      statusMsg = 'Включён Free Dragy / Roll — разгоняйтесь на любой дороге!';
+      await invoke('start_free_dragy', { distanceM: target });
+      statusMsg = `Включён Free Dragy / Roll (${Math.round(target)}м) — разгоняйтесь на любой дороге!`;
       section = 'race';
     } catch (e) {
       errorMsg = String(e);
@@ -1276,22 +1308,45 @@
                   Едьте по любой дороге (прямой или извилистой) — ворота не нужны!
                 </p>
               </div>
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                 <div class="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                  <div class="font-bold text-amber-400">Старт с места (0 → 402 м)</div>
+                  <div class="font-bold text-amber-400">🏁 Старт с места</div>
                   <p class="text-zinc-400">
-                    Полностью остановитесь — статус станет <code class="text-emerald-400">STAGED</code>. Как только тронетесь, DRAGGY сам замерит <strong>0–60 MPH / 0–100 KM/H</strong>, <strong>60ft</strong>, <strong>1/8</strong> и <strong>1/4 мили</strong> и сохранит карту маршрута с градиентом скорости в Историю!
+                    Остановитесь до <code class="text-emerald-400">STAGED</code> и жмите газ: замеряются <strong>0–60 / 0–100</strong>, <strong>60ft</strong>, <strong>1/8</strong>, <strong>1/4</strong>, <strong>1/2 мили</strong> и <strong>1 км</strong>!
                   </p>
                 </div>
                 <div class="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                  <div class="font-bold text-sky-400">Замер с хода (Roll-On)</div>
+                  <div class="font-bold text-sky-400">⚡ С хода (Roll-On)</div>
                   <p class="text-zinc-400">
-                    Можно вообще не останавливаться: разгонитесь на трассе через <strong>40–80 MPH</strong> или <strong>60–100 KM/H</strong> — точное время разгона автоматически появится на HUD!
+                    Без остановки: автоматически ловятся <strong>40–80 MPH</strong>, <strong>60–100 KM/H</strong>, <strong>100–200 KM/H</strong> и <strong>60–130 MPH</strong>!
+                  </p>
+                </div>
+                <div class="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
+                  <div class="font-bold text-rose-400">🛑 Торможение</div>
+                  <p class="text-zinc-400">
+                    Резко затормозите со <strong>100 KM/H</strong> или <strong>60 MPH</strong> до нуля — DRAGGY замерит время и тормозной путь в метрах!
                   </p>
                 </div>
               </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-zinc-400">Финиш с места:</span>
+                {#each [
+                  [402.336, '402 м (1/4 mi)'],
+                  [804.672, '804 м (1/2 mi)'],
+                  [1000, '1000 м (1 км)'],
+                ] as [d, lbl]}
+                  <button
+                    onclick={() => (freeDragyDistanceM = d as number)}
+                    class="px-3 py-1.5 rounded-lg border font-semibold cursor-pointer {Math.abs(freeDragyDistanceM - (d as number)) < 2
+                      ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:border-zinc-600'}"
+                  >
+                    {lbl}
+                  </button>
+                {/each}
+              </div>
               <button
-                onclick={startFreeDragy}
+                onclick={() => startFreeDragy()}
                 class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs cursor-pointer"
               >
                 Запустить Free Dragy и перейти к приборам →
@@ -1529,7 +1584,14 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2 text-xs">
-              {#if canControlRace}
+              {#if hud?.track_mode === 'free_dragy'}
+                <button
+                  onclick={resetRace}
+                  class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold cursor-pointer"
+                >
+                  🔄 Сбросить Free Dragy
+                </button>
+              {:else if canControlRace}
                 {#if hud?.track_mode === 'circuit'}
                   <div class="flex items-center gap-1.5 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1">
                     <span class="text-zinc-400">Кругов:</span>
@@ -1565,6 +1627,27 @@
             </div>
           </div>
 
+          {#if hud?.track_mode === 'free_dragy'}
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div class="p-3 rounded-xl bg-zinc-900/70 border border-emerald-500/25">
+                <div class="font-bold text-emerald-400">🏁 С места (0–60 / 0–100 / 1/4 мили)</div>
+                <p class="text-zinc-400 mt-1">
+                  Остановитесь до <strong class="text-zinc-200">0</strong> — статус станет <code class="text-amber-300">STAGED</code>.
+                  Жмите газ: секундомер сам остановится ровно на <strong class="text-zinc-200">402 м (1/4 мили)</strong> и сохранит результат.
+                </p>
+              </div>
+              <div class="p-3 rounded-xl bg-zinc-900/70 border border-sky-500/25">
+                <div class="font-bold text-sky-400">⚡ С хода / с разгона (Roll)</div>
+                <p class="text-zinc-400 mt-1">
+                  Останавливаться <strong class="text-zinc-200">не нужно</strong>! Сбросьте скорость ниже
+                  <strong class="text-zinc-200">40 MPH</strong> (<strong class="text-zinc-200">60 KM/H</strong>),
+                  затем жмите газ в пол — замер начнётся сам и зафиксируется на
+                  <strong class="text-zinc-200">80 MPH</strong> (<strong class="text-zinc-200">100 KM/H</strong>).
+                </p>
+              </div>
+            </div>
+          {/if}
+
           <!-- Live Telemetry + MiniMap Row -->
           <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-center">
             <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-center">
@@ -1580,7 +1663,13 @@
             <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-center">
               <div class="text-[10px] text-zinc-400 uppercase">Таймер</div>
               <div class="text-2xl font-black tabular-nums text-emerald-400">{formatMs(hud?.elapsed_ms ?? 0)}</div>
-              <div class="text-[11px] text-zinc-500">Best: {formatMs(hud?.best_lap_ms)}</div>
+              {#if hud?.ghost_delta_ms != null}
+                <div class="text-[11px] font-mono font-bold {hud.ghost_delta_ms <= 0 ? 'text-emerald-400' : 'text-red-400'}">
+                  Ghost {hud.ghost_delta_ms <= 0 ? '-' : '+'}{(Math.abs(hud.ghost_delta_ms) / 1000).toFixed(3)}s
+                </div>
+              {:else}
+                <div class="text-[11px] text-zinc-500">Best: {formatMs(hud?.best_lap_ms)}</div>
+              {/if}
             </div>
             <div class="flex justify-center">
               {#if hud}
@@ -1741,13 +1830,45 @@
               >
                 🥇 Рекорды трасс (ТОП-10)
               </button>
+              <button
+                onclick={() => (historyTab = 'compare')}
+                class="px-3.5 py-1.5 rounded-xl font-bold cursor-pointer {historyTab === 'compare'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'bg-zinc-900 border border-zinc-800 text-zinc-400'}"
+              >
+                📊 Сравнение ({compareSelection.length}/2)
+              </button>
               <button onclick={refreshHistory} class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 cursor-pointer">
                 Обновить
               </button>
             </div>
           </div>
 
-          {#if historyTab === 'records'}
+          {#if historyTab === 'compare'}
+            {#if compareSelection.length < 2}
+              <div class="p-6 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400 space-y-2">
+                <p>Выберите <strong>2 заезда</strong> во вкладке «Все заезды» кнопкой <code class="text-amber-300">+ Сравнить</code> (сейчас выбрано: {compareSelection.length}/2).</p>
+                <button
+                  onclick={() => (historyTab = 'all')}
+                  class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                >
+                  ← Перейти ко всем заездам
+                </button>
+              </div>
+            {:else}
+              <div class="space-y-3">
+                <div class="flex justify-end">
+                  <button
+                    onclick={() => (compareSelection = [])}
+                    class="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 cursor-pointer"
+                  >
+                    Сбросить выбор
+                  </button>
+                </div>
+                <CompareRuns runA={compareSelection[0]} runB={compareSelection[1]} useMph={spd.isMph} />
+              </div>
+            {/if}
+          {:else if historyTab === 'records'}
             {#if trackLeaderboards.length === 0}
               <div class="p-6 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400">
                 Валидных рекордов пока нет — завершите хотя бы один заезд!
@@ -1830,16 +1951,43 @@
                               Best: {formatMs(r.best_lap_ms)}
                             {/if}
                           </span>
-                          <div class="flex items-center gap-2">
+                          <div class="flex flex-wrap items-center gap-1.5">
                             {#if r.trail && r.trail.length >= 2}
                               <button
                                 onclick={() => (expandedHistoryKey = expandedHistoryKey === mapKey ? null : mapKey)}
                                 class="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:bg-sky-500/25 text-[11px] cursor-pointer"
                               >
-                                {expandedHistoryKey === mapKey ? 'Скрыть карту' : '🗺️ Карта скорости'}
+                                {expandedHistoryKey === mapKey ? 'Скрыть карту' : '🗺️ Карта'}
                               </button>
                             {/if}
-                            <span class="font-mono font-bold text-emerald-400">{formatMs(r.total_ms)}</span>
+                            <button
+                              onclick={() =>
+                                toggleCompareRun({
+                                  id: mapKey,
+                                  trackName: rec.track_name,
+                                  finishedAt: rec.finished_at,
+                                  entry: r,
+                                })}
+                              class="px-2 py-0.5 rounded text-[11px] cursor-pointer border {compareSelection.some((x) => x.id === mapKey)
+                                ? 'bg-amber-500/25 border-amber-400 text-amber-300 font-bold'
+                                : 'bg-zinc-900 border-zinc-700 text-zinc-400 hover:text-zinc-200'}"
+                            >
+                              {compareSelection.some((x) => x.id === mapKey) ? '✓ В сравнении' : '+ Сравнить'}
+                            </button>
+                            <button
+                              onclick={() =>
+                                exportDragyResultCardPng({
+                                  trackName: rec.track_name,
+                                  roomCode: rec.room_code,
+                                  finishedAt: rec.finished_at,
+                                  entry: r,
+                                  useMph: spd.isMph,
+                                })}
+                              class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25 text-[11px] cursor-pointer"
+                            >
+                              📸 PNG
+                            </button>
+                            <span class="font-mono font-bold text-emerald-400 pl-1">{formatMs(r.total_ms)}</span>
                           </div>
                         </div>
                         {#if expandedHistoryKey === mapKey && r.trail && r.trail.length >= 2}
@@ -1979,9 +2127,18 @@
         <div class="max-w-2xl space-y-5">
           <div>
             <h2 class="text-xl font-black">Настройки DRAGGY</h2>
-            <p class="text-xs text-zinc-400 mt-1">
-              Все параметры сохраняются в <code class="text-amber-300">draggy_settings.json</code> и автоматически загружаются при следующем запуске.
-            </p>
+            <div class="mt-2 p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div class="text-zinc-400">Папка данных (логи, настройки, история БД и трассы):</div>
+                <div class="font-mono text-amber-300 mt-0.5">{dataDirPath}</div>
+              </div>
+              <button
+                onclick={() => invoke('open_data_dir')}
+                class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold cursor-pointer"
+              >
+                📂 Открыть папку
+              </button>
+            </div>
           </div>
 
           <!-- Speed Unit Switcher -->
@@ -2063,9 +2220,25 @@
               />
             </label>
 
-            <div class="grid grid-cols-2 gap-3 pt-1 border-t border-zinc-800">
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 pt-1 border-t border-zinc-800">
               <label class="space-y-1">
-                <span class="text-zinc-400">Хоткей расстановки HUD</span>
+                <span class="text-zinc-400">Светофор 5с</span>
+                <select bind:value={hotkeyLights} onchange={() => saveAppSettings()} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800">
+                  {#each ['F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12', 'INSERT', 'HOME'] as k}
+                    <option value={k}>{k}</option>
+                  {/each}
+                </select>
+              </label>
+              <label class="space-y-1">
+                <span class="text-zinc-400">Сброс заезда</span>
+                <select bind:value={hotkeyReset} onchange={() => saveAppSettings()} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800">
+                  {#each ['F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12', 'INSERT', 'HOME'] as k}
+                    <option value={k}>{k}</option>
+                  {/each}
+                </select>
+              </label>
+              <label class="space-y-1">
+                <span class="text-zinc-400">Расстановка HUD</span>
                 <select bind:value={hotkeyHud} onchange={() => saveAppSettings()} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800">
                   {#each ['F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12', 'INSERT', 'HOME'] as k}
                     <option value={k}>{k}</option>
@@ -2073,13 +2246,27 @@
                 </select>
               </label>
               <label class="space-y-1">
-                <span class="text-zinc-400">Хоткей постановки ворот</span>
+                <span class="text-zinc-400">Постановка ворот</span>
                 <select bind:value={hotkeyGate} onchange={() => saveAppSettings()} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800">
                   {#each ['F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12', 'INSERT', 'HOME'] as k}
                     <option value={k}>{k}</option>
                   {/each}
                 </select>
               </label>
+            </div>
+
+            <!-- OBS Browser Source -->
+            <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="font-bold text-zinc-200">🎥 Оверлей для стримов (OBS Browser Source)</div>
+                <div class="text-[11px] text-zinc-400 font-mono">http://127.0.0.1:7789/obs</div>
+              </div>
+              <button
+                onclick={copyObsUrl}
+                class="px-3 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 hover:bg-sky-500/30 font-semibold cursor-pointer"
+              >
+                Копировать URL для OBS
+              </button>
             </div>
 
             <label class="block space-y-1 pt-1 border-t border-zinc-800">

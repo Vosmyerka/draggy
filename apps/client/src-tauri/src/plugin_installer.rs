@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 const SCS_PLUGIN_ZIP_URL: &str =
     "https://github.com/RenCloud/scs-sdk-plugin/releases/download/V.1.12.1/release_v_1_12_1.zip";
 const DRAGGY_PLUGIN_DLL_NAME: &str = "draggy-scs-telemetry.dll";
-const CUSTOM_PATHS_FILE: &str = "draggy_game_paths.json";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GameInstallStatus {
@@ -26,7 +25,7 @@ struct SavedPaths {
 }
 
 fn load_custom_paths() -> HashMap<String, String> {
-    std::fs::read_to_string(CUSTOM_PATHS_FILE)
+    std::fs::read_to_string(crate::paths::game_paths_path())
         .ok()
         .and_then(|s| serde_json::from_str::<SavedPaths>(&s).ok())
         .map(|sp| sp.paths)
@@ -40,7 +39,7 @@ pub fn save_custom_path(game: &str, dir: &str) -> Result<String, String> {
         map.remove(game);
         let json = serde_json::to_string_pretty(&SavedPaths { paths: map })
             .map_err(|e| e.to_string())?;
-        std::fs::write(CUSTOM_PATHS_FILE, json).map_err(|e| e.to_string())?;
+        std::fs::write(crate::paths::game_paths_path(), json).map_err(|e| e.to_string())?;
         return Ok(format!("Ручной путь для {} сброшен (используется автопоиск)", game));
     }
 
@@ -59,7 +58,7 @@ pub fn save_custom_path(game: &str, dir: &str) -> Result<String, String> {
     map.insert(game.to_string(), trimmed.to_string());
     let json = serde_json::to_string_pretty(&SavedPaths { paths: map })
         .map_err(|e| e.to_string())?;
-    std::fs::write(CUSTOM_PATHS_FILE, json).map_err(|e| e.to_string())?;
+    std::fs::write(crate::paths::game_paths_path(), json).map_err(|e| e.to_string())?;
     Ok(format!("Путь для {} сохранён: {}", game, trimmed))
 }
 

@@ -41,13 +41,24 @@ export interface DragMetrics {
   reaction_ms?: number | null;
   zero_to_100_kph_ms?: number | null;
   zero_to_60_mph_ms?: number | null;
+  zero_to_100_mph_ms?: number | null;
   sixty_ft_ms?: number | null;
   eighth_mile_ms?: number | null;
   eighth_mile_trap_kph?: number | null;
   quarter_mile_ms?: number | null;
   quarter_mile_trap_kph?: number | null;
+  half_mile_ms?: number | null;
+  half_mile_trap_kph?: number | null;
+  km_1_ms?: number | null;
+  km_1_trap_kph?: number | null;
   roll_60_100_kph_ms?: number | null;
   roll_40_80_mph_ms?: number | null;
+  roll_100_200_kph_ms?: number | null;
+  roll_60_130_mph_ms?: number | null;
+  brake_100_0_kph_ms?: number | null;
+  brake_100_0_kph_m?: number | null;
+  brake_60_0_mph_ms?: number | null;
+  brake_60_0_mph_m?: number | null;
   max_speed_kph: number;
   elevation_delta_m: number;
 }
@@ -138,6 +149,8 @@ export interface AppSettings {
   sound_enabled: boolean;
   hotkey_hud: string;
   hotkey_gate: string;
+  hotkey_lights: string;
+  hotkey_reset: string;
   discord_webhook: string;
 }
 
@@ -219,6 +232,8 @@ export interface HudSnapshot {
   sound_event_seq: number;
   sound_event_kind: string;
   detected_vehicle?: string | null;
+  ghost_delta_ms?: number | null;
+  free_dragy_target_m?: number;
 }
 
 export interface GameInstallStatus {

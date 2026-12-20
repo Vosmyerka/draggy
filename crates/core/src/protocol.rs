@@ -40,6 +40,8 @@ pub struct DragMetrics {
     pub zero_to_100_kph_ms: Option<u64>,
     pub zero_to_60_mph_ms: Option<u64>,
     #[serde(default)]
+    pub zero_to_100_mph_ms: Option<u64>,
+    #[serde(default)]
     pub sixty_ft_ms: Option<u64>,
     #[serde(default)]
     pub eighth_mile_ms: Option<u64>,
@@ -48,9 +50,29 @@ pub struct DragMetrics {
     pub quarter_mile_ms: Option<u64>,
     pub quarter_mile_trap_kph: Option<f32>,
     #[serde(default)]
+    pub half_mile_ms: Option<u64>,
+    #[serde(default)]
+    pub half_mile_trap_kph: Option<f32>,
+    #[serde(default)]
+    pub km_1_ms: Option<u64>,
+    #[serde(default)]
+    pub km_1_trap_kph: Option<f32>,
+    #[serde(default)]
     pub roll_60_100_kph_ms: Option<u64>,
     #[serde(default)]
     pub roll_40_80_mph_ms: Option<u64>,
+    #[serde(default)]
+    pub roll_100_200_kph_ms: Option<u64>,
+    #[serde(default)]
+    pub roll_60_130_mph_ms: Option<u64>,
+    #[serde(default)]
+    pub brake_100_0_kph_ms: Option<u64>,
+    #[serde(default)]
+    pub brake_100_0_kph_m: Option<f32>,
+    #[serde(default)]
+    pub brake_60_0_mph_ms: Option<u64>,
+    #[serde(default)]
+    pub brake_60_0_mph_m: Option<f32>,
     pub max_speed_kph: f32,
     pub elevation_delta_m: f32,
 }

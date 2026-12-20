@@ -1,3 +1,5 @@
+mod obs_server;
+mod paths;
 mod plugin_installer;
 mod state;
 mod updater;
@@ -22,11 +24,8 @@ use crate::state::{
     connect_ws_room, make_demo_track, spawn_telemetry_thread,
 };
 
-const WIDGETS_LAYOUT_FILE: &str = "draggy_widgets_layout.json";
-const SETTINGS_FILE: &str = "draggy_settings.json";
-
 fn load_app_settings() -> AppSettings {
-    std::fs::read_to_string(SETTINGS_FILE)
+    std::fs::read_to_string(paths::settings_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
@@ -34,20 +33,38 @@ fn load_app_settings() -> AppSettings {
 
 fn persist_app_settings(settings: &AppSettings) {
     if let Ok(json) = serde_json::to_string_pretty(settings) {
-        let _ = std::fs::write(SETTINGS_FILE, json);
+        let _ = std::fs::write(paths::settings_path(), json);
     }
 }
 
 fn load_widgets_layout() -> Option<HudWidgetLayout> {
-    std::fs::read_to_string(WIDGETS_LAYOUT_FILE)
+    std::fs::read_to_string(paths::widgets_layout_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 
 fn persist_widgets_layout(layout: &HudWidgetLayout) {
     if let Ok(json) = serde_json::to_string_pretty(layout) {
-        let _ = std::fs::write(WIDGETS_LAYOUT_FILE, json);
+        let _ = std::fs::write(paths::widgets_layout_path(), json);
     }
+}
+
+#[tauri::command]
+fn get_data_dir() -> String {
+    paths::data_dir().to_string_lossy().to_string()
+}
+
+#[tauri::command]
+fn open_data_dir() -> Result<(), String> {
+    let dir = paths::data_dir();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 struct AppStateWrapper(Arc<Mutex<ClientRuntime>>);
@@ -137,15 +154,23 @@ fn parse_hotkey_code(name: &str) -> Code {
     }
 }
 
-fn register_user_hotkeys(app: &AppHandle, hud_key: &str, gate_key: &str) {
+fn register_user_hotkeys(
+    app: &AppHandle,
+    hud_key: &str,
+    gate_key: &str,
+    lights_key: &str,
+    reset_key: &str,
+) {
     let _ = app.global_shortcut().unregister_all();
-    let _ = app
-        .global_shortcut()
-        .register(Shortcut::new(None, parse_hotkey_code(hud_key)));
-    if !gate_key.eq_ignore_ascii_case(hud_key) {
-        let _ = app
-            .global_shortcut()
-            .register(Shortcut::new(None, parse_hotkey_code(gate_key)));
+    let mut seen: Vec<Code> = Vec::new();
+    for raw in [hud_key, gate_key, lights_key, reset_key] {
+        let code = parse_hotkey_code(raw);
+        if !seen.contains(&code) {
+            seen.push(code);
+            let _ = app
+                .global_shortcut()
+                .register(Shortcut::new(None, code));
+        }
     }
 }
 
@@ -156,7 +181,13 @@ fn save_settings(
     settings: AppSettings,
 ) -> AppSettings {
     persist_app_settings(&settings);
-    register_user_hotkeys(&app, &settings.hotkey_hud, &settings.hotkey_gate);
+    register_user_hotkeys(
+        &app,
+        &settings.hotkey_hud,
+        &settings.hotkey_gate,
+        &settings.hotkey_lights,
+        &settings.hotkey_reset,
+    );
     let mut rt = state.0.lock().unwrap();
     rt.hud.speed_unit = settings.speed_unit.clone();
     rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
@@ -166,6 +197,8 @@ fn save_settings(
     rt.discord_webhook = settings.discord_webhook.trim().to_string();
     rt.hotkey_hud_code = settings.hotkey_hud.clone();
     rt.hotkey_gate_code = settings.hotkey_gate.clone();
+    rt.hotkey_lights_code = settings.hotkey_lights.clone();
+    rt.hotkey_reset_code = settings.hotkey_reset.clone();
     if !settings.driver_name.trim().is_empty() {
         rt.local_driver_name = settings.driver_name.trim().to_string();
     }
@@ -173,9 +206,11 @@ fn save_settings(
     rt.log(
         "INFO",
         format!(
-            "Настройки сохранены (ед: {}, масштаб: {:.0}%, хоткеи: {}/{})",
+            "Настройки сохранены (ед: {}, масштаб: {:.0}%, хоткеи: {}/{}/{}/{})",
             settings.speed_unit,
             scale_pct,
+            settings.hotkey_lights,
+            settings.hotkey_reset,
             settings.hotkey_hud,
             settings.hotkey_gate
         ),
@@ -231,7 +266,7 @@ fn reset_widget_layout(app: AppHandle, state: State<'_, AppStateWrapper>) -> Hud
 fn clear_logs(state: State<'_, AppStateWrapper>) {
     let mut rt = state.0.lock().unwrap();
     rt.logs.clear();
-    let _ = std::fs::write("draggy.log", "");
+    let _ = std::fs::write(paths::log_path(), "");
     rt.log("INFO", "Логи очищены");
 }
 
@@ -355,12 +390,13 @@ fn set_ready(state: State<'_, AppStateWrapper>, ready: bool) {
 #[tauri::command]
 fn delete_saved_track(state: State<'_, AppStateWrapper>, track_id: String) -> Result<(), String> {
     let candidates = [
-        format!("tracks/{}.json", track_id),
-        format!("../../../tracks/{}.json", track_id),
+        paths::tracks_dir().join(format!("{}.json", track_id)),
+        PathBuf::from(format!("tracks/{}.json", track_id)),
+        PathBuf::from(format!("../../../tracks/{}.json", track_id)),
     ];
     let mut deleted = false;
     for path in candidates {
-        if std::path::Path::new(&path).exists() {
+        if path.exists() {
             std::fs::remove_file(&path).map_err(|e| e.to_string())?;
             deleted = true;
         }
@@ -387,9 +423,8 @@ fn save_edited_track(
         gate.index = i as u16;
     }
     track.validate()?;
-    let _ = std::fs::create_dir_all("tracks");
     let json = serde_json::to_string_pretty(&track).map_err(|e| e.to_string())?;
-    let file_path = format!("tracks/{}.json", track.id);
+    let file_path = paths::tracks_dir().join(format!("{}.json", track.id));
     std::fs::write(&file_path, json).map_err(|e| format!("Ошибка записи трассы: {}", e))?;
 
     let mut rt = state.0.lock().unwrap();
@@ -420,9 +455,9 @@ fn import_track_json(
         gate.index = i as u16;
     }
     track.validate()?;
-    let _ = std::fs::create_dir_all("tracks");
     let pretty = serde_json::to_string_pretty(&track).map_err(|e| e.to_string())?;
-    std::fs::write(format!("tracks/{}.json", track.id), pretty).map_err(|e| e.to_string())?;
+    std::fs::write(paths::tracks_dir().join(format!("{}.json", track.id)), pretty)
+        .map_err(|e| e.to_string())?;
     let mut rt = state.0.lock().unwrap();
     rt.log("INFO", format!("Импортирована трасса «{}»", track.name));
     rt.set_track(track.clone());
@@ -641,10 +676,14 @@ fn create_drag_ahead(
 }
 
 #[tauri::command]
-fn start_free_dragy(state: State<'_, AppStateWrapper>) {
+fn start_free_dragy(state: State<'_, AppStateWrapper>, distance_m: Option<f64>) {
     let mut rt = state.0.lock().unwrap();
-    rt.start_free_dragy();
-    rt.log("INFO", "Включён свободный режим Free Dragy / Roll (без ворот)");
+    let dist = distance_m.unwrap_or(402.336);
+    rt.start_free_dragy_with_distance(dist);
+    rt.log(
+        "INFO",
+        format!("Включён свободный режим Free Dragy / Roll ({:.0}м)", dist),
+    );
     rt.push_hud();
 }
 
@@ -659,9 +698,15 @@ fn load_demo_track(state: State<'_, AppStateWrapper>, kind: String) -> Result<()
     Ok(())
 }
 
-#[tauri::command]
-fn reset_local_race(state: State<'_, AppStateWrapper>) -> Result<(), String> {
-    let mut rt = state.0.lock().unwrap();
+fn do_reset_race(runtime: &Arc<Mutex<ClientRuntime>>) -> Result<(), String> {
+    let mut rt = runtime.lock().unwrap();
+    // If user is in Free Dragy / Roll mode, always keep Free Dragy active and just reset its counters!
+    if matches!(rt.engine, state::ActiveEngine::FreeDragy(_)) {
+        rt.start_free_dragy();
+        rt.log("INFO", "Free Dragy / Roll сброшен — готов к новому замеру");
+        rt.push_hud();
+        return Ok(());
+    }
     if rt.ws_out_tx.is_some() {
         if !rt.hud.is_host {
             return Err("Только админ комнаты может сбросить заезд для всех".into());
@@ -693,9 +738,18 @@ fn reset_local_race(state: State<'_, AppStateWrapper>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn reset_local_race(state: State<'_, AppStateWrapper>) -> Result<(), String> {
+    do_reset_race(&state.0)
+}
+
+#[tauri::command]
 fn list_saved_tracks() -> Vec<TrackConfig> {
     let mut tracks = Vec::new();
-    let dirs = ["tracks", "../../../tracks"];
+    let dirs = [
+        paths::tracks_dir(),
+        PathBuf::from("tracks"),
+        PathBuf::from("../../../tracks"),
+    ];
     for dir in dirs {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
@@ -746,9 +800,11 @@ fn set_track_laps(state: State<'_, AppStateWrapper>, laps: u16) -> Result<u16, S
     Ok(clamped)
 }
 
-#[tauri::command]
-fn host_start_countdown(state: State<'_, AppStateWrapper>, delay_ms: u32) -> Result<(), String> {
-    let mut rt = state.0.lock().unwrap();
+fn do_start_countdown(runtime: &Arc<Mutex<ClientRuntime>>, delay_ms: u32) -> Result<(), String> {
+    let mut rt = runtime.lock().unwrap();
+    if matches!(rt.engine, state::ActiveEngine::FreeDragy(_)) {
+        return Ok(());
+    }
     if rt.ws_out_tx.is_some() {
         if !rt.hud.is_host {
             return Err("Только админ комнаты может запускать светофор".into());
@@ -762,6 +818,11 @@ fn host_start_countdown(state: State<'_, AppStateWrapper>, delay_ms: u32) -> Res
         rt.push_hud();
     }
     Ok(())
+}
+
+#[tauri::command]
+fn host_start_countdown(state: State<'_, AppStateWrapper>, delay_ms: u32) -> Result<(), String> {
+    do_start_countdown(&state.0, delay_ms)
 }
 
 #[tauri::command]
@@ -967,12 +1028,11 @@ fn recorder_finish(state: State<'_, AppStateWrapper>) -> Result<TrackConfig, Str
             track.gates.len()
         ),
     );
-    // Save track JSON to `tracks/<id>.json` automatically so it persists across restarts
-    let _ = std::fs::create_dir_all("tracks");
+    // Save track JSON to `Documents\DRAGGY\tracks\<id>.json` automatically
     if let Ok(json) = serde_json::to_string_pretty(&track) {
-        let file_path = format!("tracks/{}.json", track.id);
+        let file_path = paths::tracks_dir().join(format!("{}.json", track.id));
         let _ = std::fs::write(&file_path, json);
-        rt.log("INFO", format!("Файл трассы сохранён: {}", file_path));
+        rt.log("INFO", format!("Файл трассы сохранён: {}", file_path.display()));
     }
 
     rt.set_track(track.clone());
@@ -1034,6 +1094,8 @@ async fn install_scs_plugin(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Ensure Documents\DRAGGY exists and copy any legacy files from next to .exe on first run
+    paths::migrate_legacy_files_if_needed();
     let runtime = Arc::new(Mutex::new(ClientRuntime::new()));
     // Load saved user settings on startup
     {
@@ -1048,8 +1110,11 @@ pub fn run() {
         rt.discord_webhook = settings.discord_webhook;
         rt.hotkey_hud_code = settings.hotkey_hud;
         rt.hotkey_gate_code = settings.hotkey_gate;
+        rt.hotkey_lights_code = settings.hotkey_lights;
+        rt.hotkey_reset_code = settings.hotkey_reset;
     }
     spawn_telemetry_thread(runtime.clone());
+    obs_server::spawn_obs_server(runtime.clone());
 
     let runtime_for_shortcut = runtime.clone();
     let runtime_for_setup = runtime.clone();
@@ -1060,11 +1125,13 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        let (hud_code, gate_code, rec_active) = {
+                        let (hud_code, gate_code, lights_code, reset_code, rec_active) = {
                             let rt = runtime_for_shortcut.lock().unwrap();
                             (
                                 parse_hotkey_code(&rt.hotkey_hud_code),
                                 parse_hotkey_code(&rt.hotkey_gate_code),
+                                parse_hotkey_code(&rt.hotkey_lights_code),
+                                parse_hotkey_code(&rt.hotkey_reset_code),
                                 rt.recorder.is_some(),
                             )
                         };
@@ -1072,6 +1139,10 @@ pub fn run() {
                             apply_overlay_edit_mode(app, &runtime_for_shortcut);
                         } else if shortcut.key == gate_code && rec_active {
                             let _ = do_recorder_add_gate(&runtime_for_shortcut);
+                        } else if shortcut.key == lights_code {
+                            let _ = do_start_countdown(&runtime_for_shortcut, 5000);
+                        } else if shortcut.key == reset_code {
+                            let _ = do_reset_race(&runtime_for_shortcut);
                         }
                     }
                 })
@@ -1129,18 +1200,25 @@ pub fn run() {
                 }
             }
 
-            // Register user-configured global hotkeys (default F9 / F10)
-            let (hk_hud, hk_gate) = {
+            // Register user-configured global hotkeys (default F7/F8/F9/F10)
+            let (hk_hud, hk_gate, hk_lights, hk_reset) = {
                 let rt = runtime_for_setup.lock().unwrap();
-                (rt.hotkey_hud_code.clone(), rt.hotkey_gate_code.clone())
+                (
+                    rt.hotkey_hud_code.clone(),
+                    rt.hotkey_gate_code.clone(),
+                    rt.hotkey_lights_code.clone(),
+                    rt.hotkey_reset_code.clone(),
+                )
             };
-            register_user_hotkeys(app.handle(), &hk_hud, &hk_gate);
+            register_user_hotkeys(app.handle(), &hk_hud, &hk_gate, &hk_lights, &hk_reset);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             subscribe_hud,
             get_logs,
             clear_logs,
+            get_data_dir,
+            open_data_dir,
             get_settings,
             save_settings,
             check_for_updates,

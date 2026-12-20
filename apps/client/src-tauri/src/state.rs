@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -35,6 +35,12 @@ fn default_hotkey_hud() -> String {
 fn default_hotkey_gate() -> String {
     "F10".into()
 }
+fn default_hotkey_lights() -> String {
+    "F7".into()
+}
+fn default_hotkey_reset() -> String {
+    "F8".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -58,6 +64,10 @@ pub struct AppSettings {
     pub hotkey_hud: String,
     #[serde(default = "default_hotkey_gate")]
     pub hotkey_gate: String,
+    #[serde(default = "default_hotkey_lights")]
+    pub hotkey_lights: String,
+    #[serde(default = "default_hotkey_reset")]
+    pub hotkey_reset: String,
     #[serde(default)]
     pub discord_webhook: String,
 }
@@ -77,6 +87,8 @@ impl Default for AppSettings {
             sound_enabled: true,
             hotkey_hud: "F9".into(),
             hotkey_gate: "F10".into(),
+            hotkey_lights: "F7".into(),
+            hotkey_reset: "F8".into(),
             discord_webhook: String::new(),
         }
     }
@@ -166,6 +178,9 @@ pub struct HudSnapshot {
     pub sound_event_seq: u64,
     pub sound_event_kind: String,
     pub detected_vehicle: Option<String>,
+    /// Live Ghost Delta vs personal best on this track (negative = faster/ahead, positive = slower/behind).
+    pub ghost_delta_ms: Option<i64>,
+    pub free_dragy_target_m: f64,
 }
 
 impl Default for HudSnapshot {
@@ -226,6 +241,8 @@ impl Default for HudSnapshot {
             sound_event_seq: 0,
             sound_event_kind: String::new(),
             detected_vehicle: None,
+            ghost_delta_ms: None,
+            free_dragy_target_m: 402.336,
         }
     }
 }
@@ -269,8 +286,17 @@ pub struct ClientRuntime {
     pub discord_webhook: String,
     pub hotkey_hud_code: String,
     pub hotkey_gate_code: String,
+    pub hotkey_lights_code: String,
+    pub hotkey_reset_code: String,
     pub last_truck_hash: u64,
     pub current_trail: Vec<TrailPoint>,
+    pub last_room_track: Option<TrackConfig>,
+    pub free_dragy_target_m: f64,
+    // Live Ghost Delta state
+    pub ghost_prev_pos: Option<(f64, f64)>,
+    pub ghost_dist_m: f64,
+    pub current_ghost_samples: Vec<(f64, u64)>,
+    pub best_ghost_traces: HashMap<String, (u64, Vec<(f64, u64)>)>,
 }
 
 impl ClientRuntime {
@@ -295,16 +321,36 @@ impl ClientRuntime {
             discord_webhook: String::new(),
             hotkey_hud_code: "F9".into(),
             hotkey_gate_code: "F10".into(),
+            hotkey_lights_code: "F7".into(),
+            hotkey_reset_code: "F8".into(),
             last_truck_hash: 0,
             current_trail: Vec::with_capacity(512),
+            last_room_track: None,
+            free_dragy_target_m: 402.336,
+            ghost_prev_pos: None,
+            ghost_dist_m: 0.0,
+            current_ghost_samples: Vec::with_capacity(512),
+            best_ghost_traces: HashMap::new(),
         };
         rt.log("INFO", "DRAGGY клиент запущен");
         rt
     }
 
+    /// Record a breadcrumb trail point with dynamic decimation so long tracks NEVER cut off before Finish.
     pub fn record_trail_point(&mut self, snap: &TelemetrySnapshot) {
-        if self.current_trail.len() >= 600 {
-            return;
+        if self.current_trail.len() >= 2400 {
+            // Keep first, last, and every 2nd point -> halves to ~1200 points seamlessly
+            let last = *self.current_trail.last().unwrap();
+            let mut decimated: Vec<TrailPoint> = self
+                .current_trail
+                .iter()
+                .step_by(2)
+                .copied()
+                .collect();
+            if decimated.last() != Some(&last) {
+                decimated.push(last);
+            }
+            self.current_trail = decimated;
         }
         let should_push = match self.current_trail.last() {
             None => true,
@@ -323,25 +369,112 @@ impl ClientRuntime {
         }
     }
 
+    pub fn active_ghost_key(&self) -> String {
+        if let Some(t) = &self.active_track {
+            t.id.clone()
+        } else {
+            format!("free-dragy-{:.0}m", self.free_dragy_target_m)
+        }
+    }
+
+    pub fn reset_ghost_run(&mut self) {
+        self.ghost_prev_pos = None;
+        self.ghost_dist_m = 0.0;
+        self.current_ghost_samples.clear();
+        self.hud.ghost_delta_ms = None;
+    }
+
+    pub fn update_ghost_delta(&mut self, snap: &TelemetrySnapshot, elapsed_ms: u64) {
+        if let Some((px, pz)) = self.ghost_prev_pos {
+            let step = ((snap.pos_x - px).powi(2) + (snap.pos_z - pz).powi(2)).sqrt();
+            if step < 120.0 {
+                self.ghost_dist_m += step;
+            }
+        }
+        self.ghost_prev_pos = Some((snap.pos_x, snap.pos_z));
+
+        let should_sample = match self.current_ghost_samples.last() {
+            None => true,
+            Some((last_d, _)) => self.ghost_dist_m - last_d >= 5.0,
+        };
+        if should_sample && self.current_ghost_samples.len() < 4000 {
+            self.current_ghost_samples.push((self.ghost_dist_m, elapsed_ms));
+        }
+
+        let key = self.active_ghost_key();
+        if let Some((_, pb_trace)) = self.best_ghost_traces.get(&key) {
+            if pb_trace.len() >= 2 {
+                let d = self.ghost_dist_m;
+                let idx = pb_trace.partition_point(|(pd, _)| *pd < d);
+                let pb_ms = if idx == 0 {
+                    Some(pb_trace[0].1)
+                } else if idx < pb_trace.len() {
+                    let (d0, t0) = pb_trace[idx - 1];
+                    let (d1, t1) = pb_trace[idx];
+                    let span = (d1 - d0).max(1e-6);
+                    let alpha = ((d - d0) / span).clamp(0.0, 1.0);
+                    Some(t0 + ((t1.saturating_sub(t0)) as f64 * alpha).round() as u64)
+                } else {
+                    None
+                };
+                self.hud.ghost_delta_ms = pb_ms.map(|pb| elapsed_ms as i64 - pb as i64);
+            }
+        }
+    }
+
+    pub fn commit_ghost_pb(&mut self, valid: bool, run_time_ms: u64) {
+        if !valid || run_time_ms == 0 || self.current_ghost_samples.len() < 5 {
+            return;
+        }
+        let key = self.active_ghost_key();
+        let is_better = match self.best_ghost_traces.get(&key) {
+            None => true,
+            Some((best_ms, _)) => run_time_ms < *best_ms,
+        };
+        if is_better {
+            let mut trace = self.current_ghost_samples.clone();
+            trace.push((self.ghost_dist_m, run_time_ms));
+            self.best_ghost_traces.insert(key, (run_time_ms, trace));
+        }
+    }
+
     pub fn start_free_dragy(&mut self) {
+        self.start_free_dragy_with_distance(self.free_dragy_target_m);
+    }
+
+    pub fn start_free_dragy_with_distance(&mut self, target_m: f64) {
+        let clamped = target_m.clamp(100.0, 5000.0);
+        self.free_dragy_target_m = clamped;
         self.active_track = None;
-        self.hud.track_name = Some("Free Dragy / Roll".into());
+        let dist_label = if (clamped - 402.336).abs() < 2.0 {
+            "1/4 mi (402m)"
+        } else if (clamped - 804.672).abs() < 2.0 {
+            "1/2 mi (804m)"
+        } else if (clamped - 1000.0).abs() < 2.0 {
+            "1 km (1000m)"
+        } else {
+            "Custom"
+        };
+        self.hud.track_name = Some(format!("Free Dragy / Roll · {}", dist_label));
         self.hud.track_mode = Some("free_dragy".into());
+        self.hud.free_dragy_target_m = clamped;
         self.hud.total_laps = 1;
         self.hud.drag_metrics = None;
         self.hud.best_lap_ms = None;
         self.hud.last_sector_ms = None;
         self.hud.last_delta_ms = None;
+        self.hud.ghost_delta_ms = None;
         self.hud.false_start = false;
         self.hud.last_violation = None;
-        self.hud.race_state = "ready".into();
+        self.hud.race_state = "ready (0 или roll)".into();
         self.hud.elapsed_ms = 0;
         self.hud.map_gates.clear();
         self.hud.map_start_zone = None;
         self.hud.gate_splits.clear();
         self.hud.final_results.clear();
         self.current_trail.clear();
-        self.engine = ActiveEngine::FreeDragy(FreeDragyEngine::new());
+        self.reset_ghost_run();
+        self.engine = ActiveEngine::FreeDragy(FreeDragyEngine::with_target_distance(clamped));
     }
 
     pub fn emit_sound(&mut self, kind: &str) {
@@ -356,7 +489,11 @@ impl ClientRuntime {
             self.logs.pop_front();
         }
         self.logs.push_back(line.clone());
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open("draggy.log") {
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(crate::paths::log_path())
+        {
             let _ = writeln!(f, "{}", line);
         }
     }
@@ -478,13 +615,9 @@ fn is_game_window_foreground() -> bool {
     true
 }
 
-/// Resolve the persistent SQLite database path next to the DRAGGY executable
-/// (so double-clicking DRAGGY.exe from any working directory always uses the same DB).
+/// Resolve the persistent SQLite database path inside `Documents\DRAGGY`.
 pub fn local_db_path() -> std::path::PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("draggy_local.db")))
-        .unwrap_or_else(|| std::path::PathBuf::from("draggy_local.db"))
+    crate::paths::db_path()
 }
 
 /// Persist a completed race record to `draggy_local.db` asynchronously (never blocks telemetry loop).
@@ -672,6 +805,9 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                             let mut pending_sound: Option<&'static str> = None;
                             let mut should_record_trail = false;
                             let mut should_clear_trail = false;
+                            let mut should_update_ghost = false;
+                            let mut ghost_reset = false;
+                            let mut ghost_commit: Option<(bool, u64)> = None;
                             if !rt.hud.spectator_mode {
                             match &mut rt.engine {
                                 ActiveEngine::Drag(eng) => {
@@ -680,6 +816,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                     rt.hud.elapsed_ms = eng.elapsed_ms(snap.t_mono_ns);
                                     if matches!(eng.state(), draggy_core::DragState::Running) {
                                         should_record_trail = true;
+                                        should_update_ghost = true;
                                     }
                                     for ev in events {
                                         force_push = true;
@@ -687,6 +824,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             DragEvent::Started { .. } => {
                                                 should_clear_trail = true;
                                                 should_record_trail = true;
+                                                ghost_reset = true;
                                             }
                                             DragEvent::FalseStart { .. } => {
                                                 rt.hud.false_start = true;
@@ -741,6 +879,12 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             DragEvent::Finished { metrics, valid } => {
                                                 rt.hud.drag_metrics = Some(metrics.clone());
                                                 pending_sound = Some("finish");
+                                                ghost_commit = Some((valid, metrics.total_ms));
+                                                rt.current_trail.push(TrailPoint {
+                                                    x: snap.pos_x,
+                                                    z: snap.pos_z,
+                                                    speed_kph: snap.speed_kph().max(0.0),
+                                                });
                                                 if !valid {
                                                     let reasons = if rt.local_invalid_reasons.is_empty() {
                                                         "неизвестная причина".into()
@@ -838,6 +982,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                     rt.hud.best_lap_ms = eng.best_lap_ms();
                                     if matches!(eng.state(), draggy_core::CircuitState::Racing) {
                                         should_record_trail = true;
+                                        should_update_ghost = true;
                                     }
                                     for ev in events {
                                         force_push = true;
@@ -845,6 +990,15 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             CircuitEvent::RaceStarted { .. } => {
                                                 should_clear_trail = true;
                                                 should_record_trail = true;
+                                                ghost_reset = true;
+                                            }
+                                            CircuitEvent::LapCompleted {
+                                                lap_time_ms,
+                                                lap_valid,
+                                                ..
+                                            } => {
+                                                ghost_commit = Some((lap_valid, lap_time_ms));
+                                                ghost_reset = true;
                                             }
                                             CircuitEvent::FalseStart { .. } => {
                                                 rt.hud.false_start = true;
@@ -908,6 +1062,11 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                 valid,
                                             } => {
                                                 pending_sound = Some("finish");
+                                                rt.current_trail.push(TrailPoint {
+                                                    x: snap.pos_x,
+                                                    z: snap.pos_z,
+                                                    speed_kph: snap.speed_kph().max(0.0),
+                                                });
                                                 if !valid {
                                                     let reasons = if rt.local_invalid_reasons.is_empty() {
                                                         "неизвестная причина".into()
@@ -981,7 +1140,6 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     details,
                                                 });
                                             }
-                                            _ => {}
                                         }
                                     }
                                     if tick_count % 30 == 0 {
@@ -998,10 +1156,11 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                 }
                                 ActiveEngine::FreeDragy(eng) => {
                                     let events = eng.update(&snap);
-                                    rt.hud.race_state = format!("{:?}", eng.state()).to_lowercase();
+                                    rt.hud.race_state = eng.status_label().into();
                                     rt.hud.elapsed_ms = eng.elapsed_ms(snap.t_mono_ns);
                                     if matches!(eng.state(), draggy_core::FreeDragyState::Running) {
                                         should_record_trail = true;
+                                        should_update_ghost = true;
                                     }
                                     for ev in events {
                                         force_push = true;
@@ -1009,14 +1168,54 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             FreeDragyEvent::Started => {
                                                 should_clear_trail = true;
                                                 should_record_trail = true;
+                                                ghost_reset = true;
                                             }
                                             FreeDragyEvent::MetricsUpdated(m) => {
                                                 rt.hud.drag_metrics = Some(m);
                                                 pending_sound = Some("gate");
                                             }
+                                            FreeDragyEvent::RollFinished {
+                                                label,
+                                                time_ms,
+                                                metrics,
+                                            } => {
+                                                rt.hud.drag_metrics = Some(metrics.clone());
+                                                pending_sound = Some("finish");
+                                                let entry = FinalEntry {
+                                                    position: 1,
+                                                    driver_id: "local".into(),
+                                                    name: rt.local_driver_name.clone(),
+                                                    vehicle_name: rt.hud.detected_vehicle.clone(),
+                                                    status: DriverStatus::Finished,
+                                                    total_ms: Some(time_ms),
+                                                    best_lap_ms: None,
+                                                    drag_metrics: Some(metrics),
+                                                    valid: true,
+                                                    invalid_reasons: Vec::new(),
+                                                    trail: rt.current_trail.clone(),
+                                                };
+                                                rt.hud.final_results = vec![entry.clone()];
+                                                let slug = label
+                                                    .to_ascii_lowercase()
+                                                    .replace(' ', "-")
+                                                    .replace('/', "-");
+                                                save_history_async(
+                                                    runtime.clone(),
+                                                    "FREE".into(),
+                                                    format!("free-{}", slug),
+                                                    format!("Free Dragy ({})", label),
+                                                    vec![entry],
+                                                );
+                                            }
                                             FreeDragyEvent::RunFinished(m) => {
                                                 rt.hud.drag_metrics = Some(m.clone());
                                                 pending_sound = Some("finish");
+                                                ghost_commit = Some((true, m.total_ms));
+                                                rt.current_trail.push(TrailPoint {
+                                                    x: snap.pos_x,
+                                                    z: snap.pos_z,
+                                                    speed_kph: snap.speed_kph().max(0.0),
+                                                });
                                                 let entry = FinalEntry {
                                                     position: 1,
                                                     driver_id: "local".into(),
@@ -1031,11 +1230,12 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     trail: rt.current_trail.clone(),
                                                 };
                                                 rt.hud.final_results = vec![entry.clone()];
+                                                let dist_m = rt.free_dragy_target_m.round() as u32;
                                                 save_history_async(
                                                     runtime.clone(),
                                                     "FREE".into(),
-                                                    "free-dragy-402m".into(),
-                                                    "Free Dragy (402m)".into(),
+                                                    format!("free-dragy-{}m", dist_m),
+                                                    format!("Free Dragy ({}m)", dist_m),
                                                     vec![entry],
                                                 );
                                             }
@@ -1045,6 +1245,17 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                 }
                                 ActiveEngine::None => {}
                             }
+                            }
+
+                            if let Some((valid, run_ms)) = ghost_commit {
+                                rt.commit_ghost_pb(valid, run_ms);
+                            }
+                            if ghost_reset {
+                                rt.reset_ghost_run();
+                            }
+                            if should_update_ghost {
+                                let el = rt.hud.elapsed_ms;
+                                rt.update_ghost_delta(&snap, el);
                             }
 
                             if should_clear_trail {
@@ -1191,7 +1402,10 @@ pub async fn connect_ws_room(
                                     }.into();
                                     // Reset local engine if server returned room to Lobby from an active race/countdown
                                     // (ensures reset works even with older draggy-server binaries!)
-                                    if phase == RoomPhase::Lobby
+                                    let in_free_dragy =
+                                        matches!(rt.engine, ActiveEngine::FreeDragy(_));
+                                    if !in_free_dragy
+                                        && phase == RoomPhase::Lobby
                                         && matches!(prev_phase.as_str(), "countdown" | "racing" | "finished")
                                     {
                                         if let Some(t) = rt.active_track.clone() {
@@ -1205,7 +1419,13 @@ pub async fn connect_ws_room(
                                             rt.hud.final_results.clear();
                                         }
                                     } else if let Some(t) = track {
-                                        if rt.active_track.as_ref() != Some(&t) {
+                                        let track_changed_on_server =
+                                            rt.last_room_track.as_ref() != Some(&t);
+                                        rt.last_room_track = Some(t.clone());
+                                        // Only switch off FreeDragy if the host actually loaded a NEW track
+                                        if (!in_free_dragy || track_changed_on_server)
+                                            && rt.active_track.as_ref() != Some(&t)
+                                        {
                                             rt.set_track(t);
                                         }
                                     }
