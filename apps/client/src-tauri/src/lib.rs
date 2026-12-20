@@ -1,4 +1,5 @@
 mod obs_server;
+mod p2p;
 mod paths;
 mod plugin_installer;
 mod state;
@@ -417,10 +418,163 @@ async fn start_local_server(
 #[tauri::command]
 fn stop_local_server(state: State<'_, AppStateWrapper>) {
     let mut rt = state.0.lock().unwrap();
+    if let Some(p2p) = rt.p2p_host.take() {
+        p2p.shutdown();
+        rt.hud.p2p_invite_code = None;
+    }
     if let Some(srv) = rt.local_server.take() {
         srv.shutdown();
         rt.log("INFO", "Локальный сервер остановлен");
     }
+    rt.push_hud();
+}
+
+/// Start an embedded local server + iroh P2P host tunnel and auto-connect the host as room Admin!
+#[tauri::command]
+async fn start_p2p_room(
+    state: State<'_, AppStateWrapper>,
+    room_code: String,
+    driver_name: String,
+    truck_label: String,
+    password: Option<String>,
+) -> Result<String, String> {
+    let code = if room_code.trim().is_empty() {
+        "DRAG01".to_string()
+    } else {
+        room_code.trim().to_uppercase()
+    };
+
+    // Persist profile
+    let mut settings = load_app_settings();
+    if !driver_name.trim().is_empty() {
+        settings.driver_name = driver_name.trim().to_string();
+    }
+    if !truck_label.trim().is_empty() {
+        settings.truck_label = truck_label.trim().to_string();
+    }
+    settings.room_code = code.clone();
+    persist_app_settings(&settings);
+
+    let discord_webhook = {
+        let w = settings.discord_webhook.trim().to_string();
+        if w.is_empty() { None } else { Some(w) }
+    };
+
+    // 1. Start embedded draggy-server on a random free loopback port (no port conflicts ever!)
+    let srv_handle = start_server(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        db_path: state::local_db_path(),
+        discord_webhook,
+    })
+    .await
+    .map_err(|e| format!("Не удалось запустить локальный сервер для P2P: {}", e))?;
+    let local_addr = srv_handle.local_addr;
+
+    // 2. Start iroh P2P host forwarding QUIC streams -> local_addr
+    let p2p_handle = match p2p::start_p2p_host(local_addr, code.clone()).await {
+        Ok(h) => h,
+        Err(e) => {
+            srv_handle.shutdown();
+            return Err(e);
+        }
+    };
+    let invite_code = p2p_handle.invite_code.clone();
+
+    {
+        let mut rt = state.0.lock().unwrap();
+        if let Some(prev) = rt.p2p_host.take() {
+            prev.shutdown();
+        }
+        if let Some(prev) = rt.p2p_guest.take() {
+            prev.shutdown();
+        }
+        if let Some(prev) = rt.local_server.take() {
+            prev.shutdown();
+        }
+        rt.local_server = Some(srv_handle);
+        rt.p2p_host = Some(p2p_handle);
+        rt.hud.p2p_invite_code = Some(invite_code.clone());
+        rt.local_driver_name = settings.driver_name.clone();
+        rt.log(
+            "INFO",
+            format!("P2P-комната {} запущена (iroh, локальный порт {})", code, local_addr.port()),
+        );
+        rt.push_hud();
+    }
+
+    // 3. Connect host's own client to local_addr so host is Admin
+    let ws_url = format!("ws://127.0.0.1:{}/ws", local_addr.port());
+    connect_ws_room(
+        state.0.clone(),
+        ws_url,
+        code,
+        settings.driver_name,
+        settings.truck_label,
+        password,
+    )
+    .await?;
+
+    Ok(invite_code)
+}
+
+/// Join a friend's P2P room using their `DRAGGY-P2P:...` invite code (zero Radmin/VPN needed!).
+#[tauri::command]
+async fn join_p2p_room(
+    state: State<'_, AppStateWrapper>,
+    invite_code: String,
+    driver_name: String,
+    truck_label: String,
+    password: Option<String>,
+) -> Result<String, String> {
+    let mut settings = load_app_settings();
+    if !driver_name.trim().is_empty() {
+        settings.driver_name = driver_name.trim().to_string();
+    }
+    if !truck_label.trim().is_empty() {
+        settings.truck_label = truck_label.trim().to_string();
+    }
+    persist_app_settings(&settings);
+
+    {
+        let mut rt = state.0.lock().unwrap();
+        rt.local_driver_name = settings.driver_name.clone();
+        rt.log("INFO", "Подключение к P2P-комнате через iroh...");
+    }
+
+    let guest = p2p::start_p2p_guest_tunnel(&invite_code).await.map_err(|e| {
+        state.0.lock().unwrap().log("ERROR", &e);
+        e
+    })?;
+    let ws_url = guest.local_ws_url.clone();
+    let room_code = guest.room_code.clone();
+
+    {
+        let mut rt = state.0.lock().unwrap();
+        if let Some(prev) = rt.p2p_guest.take() {
+            prev.shutdown();
+        }
+        if let Some(prev) = rt.p2p_host.take() {
+            prev.shutdown();
+            rt.hud.p2p_invite_code = None;
+        }
+        rt.p2p_guest = Some(guest);
+    }
+
+    connect_ws_room(
+        state.0.clone(),
+        ws_url,
+        room_code.clone(),
+        settings.driver_name,
+        settings.truck_label,
+        password,
+    )
+    .await
+    .map_err(|e| {
+        state.0.lock().unwrap().log("ERROR", format!("Ошибка WS поверх P2P: {}", e));
+        e
+    })?;
+
+    Ok(room_code)
 }
 
 #[tauri::command]
@@ -480,6 +634,13 @@ fn disconnect_room(state: State<'_, AppStateWrapper>) {
     if let Some(handle) = rt.ws_abort.take() {
         handle.abort();
     }
+    if let Some(p2p) = rt.p2p_host.take() {
+        p2p.shutdown();
+    }
+    if let Some(p2p) = rt.p2p_guest.take() {
+        p2p.shutdown();
+    }
+    rt.hud.p2p_invite_code = None;
     rt.ws_out_tx = None;
     rt.hud.room_code = None;
     rt.hud.host_id = None;
@@ -1289,6 +1450,12 @@ pub fn run() {
                 main_win.on_window_event(move |ev| {
                     if matches!(ev, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
                         if let Ok(mut rt) = rt_close.lock() {
+                            if let Some(p2p) = rt.p2p_host.take() {
+                                p2p.shutdown();
+                            }
+                            if let Some(p2p) = rt.p2p_guest.take() {
+                                p2p.shutdown();
+                            }
                             if let Some(srv) = rt.local_server.take() {
                                 srv.shutdown();
                             }
@@ -1369,6 +1536,8 @@ pub fn run() {
             reset_widget_layout,
             start_local_server,
             stop_local_server,
+            start_p2p_room,
+            join_p2p_room,
             connect_room,
             disconnect_room,
             set_ready,

@@ -20,6 +20,8 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::p2p::{P2pGuestHandle, P2pHostHandle};
+
 fn default_f32_one() -> f32 {
     1.0
 }
@@ -204,6 +206,7 @@ pub struct HudSnapshot {
     pub ghost_pos_z: Option<f64>,
     pub free_dragy_target_m: f64,
     pub free_dragy_dist_m: f64,
+    pub p2p_invite_code: Option<String>,
 }
 
 impl Default for HudSnapshot {
@@ -271,6 +274,7 @@ impl Default for HudSnapshot {
             ghost_pos_z: None,
             free_dragy_target_m: 402.336,
             free_dragy_dist_m: 0.0,
+            p2p_invite_code: None,
         }
     }
 }
@@ -321,6 +325,8 @@ pub struct ClientRuntime {
     pub ws_out_tx: Option<mpsc::UnboundedSender<ClientMsg>>,
     pub ws_abort: Option<tokio::task::JoinHandle<()>>,
     pub local_server: Option<ServerHandle>,
+    pub p2p_host: Option<P2pHostHandle>,
+    pub p2p_guest: Option<P2pGuestHandle>,
     pub overlay_visible: bool,
     pub logs: VecDeque<String>,
     pub local_driver_name: String,
@@ -357,6 +363,8 @@ impl ClientRuntime {
             ws_out_tx: None,
             ws_abort: None,
             local_server: None,
+            p2p_host: None,
+            p2p_guest: None,
             overlay_visible: true,
             logs: VecDeque::with_capacity(400),
             local_driver_name: "Racer".into(),

@@ -25,6 +25,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 flate2 = "1"
 chrono.workspace = true
 tracing.workspace = true
+iroh = "1.7"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

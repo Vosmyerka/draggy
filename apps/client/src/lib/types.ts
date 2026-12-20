@@ -242,6 +242,7 @@ export interface HudSnapshot {
   ghost_pos_z?: number | null;
   free_dragy_target_m?: number;
   free_dragy_dist_m?: number;
+  p2p_invite_code?: string | null;
 }
 
 export interface GameInstallStatus {

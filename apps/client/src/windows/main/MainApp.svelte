@@ -22,7 +22,7 @@
 
   type Section = 'setup' | 'mode' | 'track' | 'race' | 'history' | 'hud' | 'settings' | 'logs';
   type SessionMode = 'solo' | 'multiplayer';
-  type MpRole = 'host' | 'join';
+  type MpRole = 'p2p' | 'join' | 'host';
   type TrackSubTab = 'quick_drag' | 'free_dragy' | 'saved' | 'record';
   type HistorySubTab = 'all' | 'records' | 'compare';
   type SettingsSubTab = 'general' | 'plugin' | 'logs';
@@ -30,7 +30,9 @@
   let section = $state<Section>('track');
   let settingsTab = $state<SettingsSubTab>('general');
   let sessionMode = $state<SessionMode>('solo');
-  let mpRole = $state<MpRole>('host');
+  let mpRole = $state<MpRole>('p2p');
+  let p2pInviteInput = $state('');
+  let p2pBusy = $state(false);
   let trackTab = $state<TrackSubTab>('quick_drag');
   let historyTab = $state<HistorySubTab>('all');
   let expandedHistoryKey = $state<string | null>(null);
@@ -678,6 +680,59 @@
     saveAppSettings();
   }
 
+  async function hostP2pRoom() {
+    errorMsg = null;
+    p2pBusy = true;
+    statusMsg = 'Запуск P2P-комнаты (iroh)...';
+    try {
+      const invite = await invoke<string>('start_p2p_room', {
+        roomCode: roomCode.trim().toUpperCase() || 'DRAG01',
+        driverName,
+        truckLabel,
+        password: roomPassword.trim().length > 0 ? roomPassword.trim() : null,
+      });
+      connectedRoom = true;
+      localServerRunning = true;
+      await navigator.clipboard.writeText(invite).catch(() => {});
+      statusMsg = 'P2P-комната запущена! Код приглашения скопирован в буфер обмена.';
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      p2pBusy = false;
+    }
+  }
+
+  async function joinP2pRoom() {
+    errorMsg = null;
+    if (!p2pInviteInput.trim()) {
+      errorMsg = 'Вставьте код приглашения DRAGGY-P2P:... от друга';
+      return;
+    }
+    p2pBusy = true;
+    statusMsg = 'Подключение к P2P-комнате друга (iroh)...';
+    try {
+      const joinedCode = await invoke<string>('join_p2p_room', {
+        inviteCode: p2pInviteInput.trim(),
+        driverName,
+        truckLabel,
+        password: roomPassword.trim().length > 0 ? roomPassword.trim() : null,
+      });
+      roomCode = joinedCode;
+      connectedRoom = true;
+      statusMsg = `Подключено к P2P-комнате ${joinedCode}!`;
+    } catch (e) {
+      errorMsg = String(e);
+    } finally {
+      p2pBusy = false;
+    }
+  }
+
+  async function copyP2pInvite() {
+    if (!hud?.p2p_invite_code) return;
+    await navigator.clipboard.writeText(hud.p2p_invite_code);
+    statusMsg = 'P2P-код приглашения скопирован — отправьте другу!';
+  }
+
   async function copyObsUrl() {
     await navigator.clipboard.writeText('http://127.0.0.1:7789/obs');
     statusMsg = 'URL для OBS Browser Source скопирован: http://127.0.0.1:7789/obs';
@@ -1222,26 +1277,112 @@
           <!-- Multiplayer Room Panel -->
           {#if sessionMode === 'multiplayer' || connectedRoom}
             <div class="p-5 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-4">
-              <div class="flex gap-2 text-xs">
+              <div class="flex flex-wrap gap-2 text-xs">
                 <button
-                  onclick={() => (mpRole = 'host')}
-                  class="px-3.5 py-1.5 rounded-lg font-bold cursor-pointer {mpRole === 'host'
-                    ? 'bg-amber-500 text-zinc-950'
-                    : 'bg-zinc-950 text-zinc-400 border border-zinc-800'}"
+                  onclick={() => (mpRole = 'p2p')}
+                  class="px-3.5 py-1.5 rounded-lg font-bold cursor-pointer {mpRole === 'p2p'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'bg-zinc-950 text-zinc-400 border border-zinc-800 hover:text-zinc-200'}"
                 >
-                  Создать комнату (Хост)
+                  🌐 P2P-комната (без сервера и Radmin)
                 </button>
                 <button
                   onclick={() => (mpRole = 'join')}
                   class="px-3.5 py-1.5 rounded-lg font-bold cursor-pointer {mpRole === 'join'
                     ? 'bg-amber-500 text-zinc-950'
-                    : 'bg-zinc-950 text-zinc-400 border border-zinc-800'}"
+                    : 'bg-zinc-950 text-zinc-400 border border-zinc-800 hover:text-zinc-200'}"
                 >
-                  Подключиться к другу / VPS
+                  🖥️ Свой сервер / VPS
+                </button>
+                <button
+                  onclick={() => (mpRole = 'host')}
+                  class="px-3.5 py-1.5 rounded-lg font-bold cursor-pointer {mpRole === 'host'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'bg-zinc-950 text-zinc-400 border border-zinc-800 hover:text-zinc-200'}"
+                >
+                  🏠 Локальный LAN-сервер
                 </button>
               </div>
 
-              {#if mpRole === 'host'}
+              {#if mpRole === 'p2p'}
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  <!-- P2P Host -->
+                  <div class="p-4 rounded-xl bg-zinc-950 border border-emerald-500/30 space-y-3">
+                    <div>
+                      <div class="font-bold text-sm text-emerald-400">Создать P2P-комнату (Хост)</div>
+                      <p class="text-[11px] text-zinc-400 mt-0.5">
+                        Работает напрямую через <code class="text-emerald-300">iroh</code> (QUIC + авто-пробитие NAT + резервный Relay). Radmin и проброс портов не нужны!
+                      </p>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                      <label class="space-y-1">
+                        <span class="text-zinc-400">Код комнаты</span>
+                        <input bind:value={roomCode} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 uppercase font-mono" />
+                      </label>
+                      <label class="space-y-1">
+                        <span class="text-zinc-400">Пароль (опц.)</span>
+                        <input type="password" bind:value={roomPassword} placeholder="Без пароля" class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800" />
+                      </label>
+                    </div>
+                    <button
+                      onclick={hostP2pRoom}
+                      disabled={p2pBusy}
+                      class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {p2pBusy ? 'Поднимаем P2P-узел...' : '🚀 Запустить P2P-комнату'}
+                    </button>
+
+                    {#if hud?.p2p_invite_code}
+                      <div class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-2">
+                        <div class="text-[11px] font-bold text-emerald-300">✅ P2P-комната активна! Отправьте код другу:</div>
+                        <div class="flex gap-1.5">
+                          <input
+                            readonly
+                            value={hud.p2p_invite_code}
+                            class="flex-1 px-2 py-1 rounded bg-zinc-900 border border-zinc-800 font-mono text-[10px] text-zinc-300"
+                          />
+                          <button
+                            onclick={copyP2pInvite}
+                            class="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer shrink-0"
+                          >
+                            📋 Копировать
+                          </button>
+                        </div>
+                      </div>
+                    {/if}
+                  </div>
+
+                  <!-- P2P Guest -->
+                  <div class="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-3">
+                    <div>
+                      <div class="font-bold text-sm text-sky-400">Войти в P2P-комнату друга</div>
+                      <p class="text-[11px] text-zinc-400 mt-0.5">
+                        Вставьте код <code class="text-sky-300">DRAGGY-P2P:...</code>, который скопировал хост.
+                      </p>
+                    </div>
+                    <label class="block space-y-1">
+                      <span class="text-zinc-400">Код приглашения от хоста</span>
+                      <textarea
+                        bind:value={p2pInviteInput}
+                        rows="3"
+                        placeholder="DRAGGY-P2P:..."
+                        class="w-full p-2 rounded-lg bg-zinc-900 border border-zinc-800 font-mono text-[11px] focus:border-sky-500 outline-none"
+                      ></textarea>
+                    </label>
+                    <label class="block space-y-1">
+                      <span class="text-zinc-400">Пароль комнаты (если задан хостом)</span>
+                      <input type="password" bind:value={roomPassword} placeholder="Оставьте пустым" class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800" />
+                    </label>
+                    <button
+                      onclick={joinP2pRoom}
+                      disabled={p2pBusy}
+                      class="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {p2pBusy ? 'Подключение по P2P...' : '🔗 Подключиться к другу'}
+                    </button>
+                  </div>
+                </div>
+              {:else if mpRole === 'host'}
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                   <label class="space-y-1">
                     <span class="text-zinc-400">Код комнаты</span>
