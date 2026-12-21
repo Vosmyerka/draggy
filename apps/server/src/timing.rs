@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use draggy_core::{DragMetrics, DriverStatus, FinalEntry, StandingEntry};
+use draggy_core::{DragMetrics, DriverRole, DriverStatus, FinalEntry, StandingEntry};
 
 /// Live in-memory telemetry/timing state for a single driver in a room.
 #[derive(Debug, Clone)]
@@ -11,6 +11,7 @@ pub struct DriverLiveState {
     pub truck_label: String,
     pub ready: bool,
     pub spectator: bool,
+    pub role: DriverRole,
     pub status: DriverStatus,
     pub lap: u16,
     pub gate_idx: u16,
@@ -38,6 +39,7 @@ impl DriverLiveState {
             truck_label,
             ready: false,
             spectator: false,
+            role: DriverRole::Racer,
             status: DriverStatus::Lobby,
             lap: 0,
             gate_idx: 0,

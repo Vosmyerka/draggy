@@ -132,6 +132,138 @@ fn registry_steam_roots() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Parse Steam `config\loginusers.vdf` and return the active account's `PersonaName`.
+/// Prefers the entry with `"MostRecent" "1"`, falling back to the highest `"Timestamp"`.
+fn parse_loginusers_vdf(content: &str) -> Option<String> {
+    let mut best_recent: Option<String> = None;
+    let mut best_ts: (u64, Option<String>) = (0, None);
+
+    let mut depth: i32 = 0;
+    let mut cur_persona: Option<String> = None;
+    let mut cur_recent = false;
+    let mut cur_ts: u64 = 0;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        if line == "{" {
+            depth += 1;
+            if depth == 2 {
+                cur_persona = None;
+                cur_recent = false;
+                cur_ts = 0;
+            }
+            continue;
+        }
+        if line == "}" {
+            if depth == 2 {
+                if let Some(name) = cur_persona.take().filter(|s| !s.trim().is_empty()) {
+                    if cur_recent {
+                        best_recent = Some(name);
+                    } else if cur_ts >= best_ts.0 {
+                        best_ts = (cur_ts, Some(name));
+                    }
+                }
+            }
+            depth = (depth - 1).max(0);
+            continue;
+        }
+        if depth == 2 {
+            // Parse `"Key"   "Value"`
+            let mut parts = Vec::new();
+            let mut in_quotes = false;
+            let mut escaped = false;
+            let mut cur = String::new();
+            for ch in line.chars() {
+                if escaped {
+                    cur.push(ch);
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' && in_quotes {
+                    escaped = true;
+                    continue;
+                }
+                if ch == '"' {
+                    if in_quotes {
+                        parts.push(std::mem::take(&mut cur));
+                        in_quotes = false;
+                    } else {
+                        in_quotes = true;
+                    }
+                } else if in_quotes {
+                    cur.push(ch);
+                }
+            }
+            if parts.len() >= 2 {
+                match parts[0].to_ascii_lowercase().as_str() {
+                    "personaname" => {
+                        let trimmed = parts[1].trim();
+                        if !trimmed.is_empty() {
+                            cur_persona = Some(trimmed.to_string());
+                        }
+                    }
+                    "mostrecent" => {
+                        cur_recent = parts[1].trim() == "1";
+                    }
+                    "timestamp" => {
+                        cur_ts = parts[1].trim().parse::<u64>().unwrap_or(0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    best_recent.or(best_ts.1)
+}
+
+/// Detect the local Steam user's display nickname (`PersonaName`) from `loginusers.vdf`
+/// or Windows Registry (`HKCU\Software\Valve\Steam\LastGameNameUsed`).
+pub fn detect_steam_nickname() -> Option<String> {
+    let mut roots = registry_steam_roots();
+    for fallback in [
+        r"C:\Program Files (x86)\Steam",
+        r"C:\Program Files\Steam",
+        r"D:\Steam",
+        r"E:\Steam",
+    ] {
+        let p = PathBuf::from(fallback);
+        if p.exists() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+
+    for root in roots {
+        let vdf = root.join("config").join("loginusers.vdf");
+        if let Ok(content) = std::fs::read_to_string(&vdf) {
+            if let Some(name) = parse_loginusers_vdf(&content) {
+                return Some(name);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+        if let Ok(hkcu_steam) =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam")
+        {
+            if let Ok(name) = hkcu_steam.get_value::<String, _>("LastGameNameUsed") {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    None
+}
+
 /// Discover Steam library roots via Windows Registry + `libraryfolders.vdf` + common drive paths.
 fn discover_steam_libraries() -> Vec<PathBuf> {
     let mut roots = registry_steam_roots();

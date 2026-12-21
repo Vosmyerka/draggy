@@ -11,7 +11,6 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
-use draggy_core::RoomPhase;
 use tokio::sync::oneshot;
 use tower_http::cors::CorsLayer;
 
@@ -93,7 +92,7 @@ pub async fn start_server(config: ServerConfig) -> Result<ServerHandle, String> 
                     };
                     for room in rooms {
                         let mut r = room.write().await;
-                        if r.phase == RoomPhase::Racing && !r.drivers.is_empty() {
+                        if !r.drivers.is_empty() {
                             r.broadcast_standings();
                         }
                     }

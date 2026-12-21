@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use draggy_core::{DriverInfo, DriverStatus, RoomPhase, ServerMsg, TrackConfig};
+use draggy_core::{DriverInfo, DriverRole, DriverStatus, RoomPhase, ServerMsg, TrackConfig};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
 use crate::db::Database;
@@ -54,7 +54,8 @@ impl RoomState {
                 truck_label: d.truck_label.clone(),
                 ready: d.ready,
                 status: d.status,
-                spectator: d.spectator,
+                spectator: d.role.is_non_racer(),
+                role: d.role,
             })
             .collect();
         drivers.sort_by(|a, b| a.name.cmp(&b.name));
@@ -79,8 +80,19 @@ impl RoomState {
         });
     }
 
+    pub fn has_explicit_judge(&self) -> bool {
+        self.drivers.values().any(|d| d.role == DriverRole::Judge)
+    }
+
+    pub fn is_effective_judge(&self, driver_id: &str) -> bool {
+        if self.drivers.get(driver_id).map(|d| d.role == DriverRole::Judge).unwrap_or(false) {
+            return true;
+        }
+        self.host_id == driver_id && !self.has_explicit_judge()
+    }
+
     pub fn all_finished(&self) -> bool {
-        let racers: Vec<_> = self.drivers.values().filter(|d| !d.spectator).collect();
+        let racers: Vec<_> = self.drivers.values().filter(|d| !d.role.is_non_racer()).collect();
         !racers.is_empty()
             && racers.iter().all(|d| {
                 matches!(

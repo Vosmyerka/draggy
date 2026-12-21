@@ -87,6 +87,10 @@ pub fn widgets_layout_path() -> PathBuf {
     data_dir().join("draggy_widgets_layout.json")
 }
 
+pub fn obs_layout_path() -> PathBuf {
+    data_dir().join("draggy_obs_layout.json")
+}
+
 pub fn game_paths_path() -> PathBuf {
     data_dir().join("draggy_game_paths.json")
 }

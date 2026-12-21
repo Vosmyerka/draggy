@@ -77,6 +77,31 @@ pub struct DragMetrics {
     pub elevation_delta_m: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverRole {
+    #[default]
+    Racer,
+    Spectator,
+    Judge,
+}
+
+impl DriverRole {
+    #[inline]
+    pub fn is_non_racer(self) -> bool {
+        !matches!(self, Self::Racer)
+    }
+
+    #[inline]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Racer => "racer",
+            Self::Spectator => "spectator",
+            Self::Judge => "judge",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DriverInfo {
     pub driver_id: String,
@@ -86,6 +111,8 @@ pub struct DriverInfo {
     pub status: DriverStatus,
     #[serde(default)]
     pub spectator: bool,
+    #[serde(default)]
+    pub role: DriverRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162,12 +189,18 @@ pub enum ClientMsg {
         truck_label: String,
         #[serde(default)]
         password: Option<String>,
+        #[serde(default)]
+        role: DriverRole,
     },
     SetReady {
         ready: bool,
     },
     SetSpectator {
         spectator: bool,
+    },
+    HostSetRole {
+        target_driver_id: String,
+        role: DriverRole,
     },
     HostSetTrack {
         track: TrackConfig,

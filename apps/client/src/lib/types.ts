@@ -1,3 +1,7 @@
+import type { Lang } from './i18n';
+
+export type DriverRole = 'racer' | 'spectator' | 'judge';
+
 export interface Vec2 {
   x: number;
   z: number;
@@ -70,6 +74,7 @@ export interface DriverInfo {
   ready: boolean;
   status: string;
   spectator: boolean;
+  role?: DriverRole;
 }
 
 export interface StandingEntry {
@@ -134,6 +139,31 @@ export interface HudWidgetLayout {
   minimap: WidgetRect;
   standings: WidgetRect;
   lights: WidgetRect;
+  speed_board: WidgetRect;
+}
+
+export type ObsWidgetKind =
+  | 'speedometer'
+  | 'standings'
+  | 'speed_board'
+  | 'lights'
+  | 'drag_metrics'
+  | 'race_header';
+
+export interface ObsWidgetItem {
+  id: string;
+  kind: ObsWidgetKind;
+  x: number;
+  y: number;
+  scale: number;
+  visible: boolean;
+}
+
+export interface ObsOverlayLayout {
+  canvas_width: number;
+  canvas_height: number;
+  opacity: number;
+  widgets: ObsWidgetItem[];
 }
 
 export interface AppSettings {
@@ -155,6 +185,7 @@ export interface AppSettings {
   hotkey_lights: string;
   hotkey_reset: string;
   discord_webhook: string;
+  language: 'auto' | 'ru' | 'en';
 }
 
 export interface RaceHistoryRecord {
@@ -209,7 +240,10 @@ export interface HudSnapshot {
   my_driver_id?: string | null;
   is_host: boolean;
   spectator_mode: boolean;
+  my_role?: DriverRole;
+  is_judge?: boolean;
   speed_unit: 'auto' | 'kph' | 'mph';
+  language?: 'auto' | 'ru' | 'en';
   kicked_message?: string | null;
   drivers: DriverInfo[];
   track_name?: string | null;
@@ -227,6 +261,7 @@ export interface HudSnapshot {
   gate_splits: GateSplitRecord[];
   final_results: FinalEntry[];
   widget_layout: HudWidgetLayout;
+  obs_layout?: ObsOverlayLayout;
   hud_scale: number;
   hud_opacity: number;
   auto_hide_hud: boolean;
@@ -254,22 +289,22 @@ export interface GameInstallStatus {
   source: 'manual' | 'registry' | 'steam_vdf' | 'not_found';
 }
 
-export function formatRaceState(state?: string | null): string {
-  if (!state) return 'ГОТОВ';
+export function formatRaceState(state?: string | null, lang: Lang = 'ru'): string {
+  if (!state) return lang === 'ru' ? 'ГОТОВ' : 'READY';
   switch (state.toLowerCase()) {
     case 'idle':
-      return 'ГОТОВ';
+      return lang === 'ru' ? 'ГОТОВ' : 'READY';
     case 'waitingforstartline':
-      return 'ЖДЁТ СТАРТ';
+      return lang === 'ru' ? 'ЖДЁТ СТАРТ' : 'WAIT START';
     case 'countdown':
-      return 'СВЕТОФОР';
+      return lang === 'ru' ? 'СВЕТОФОР' : 'COUNTDOWN';
     case 'staged':
       return 'STAGED';
     case 'racing':
     case 'running':
-      return 'ЗАЕЗД';
+      return lang === 'ru' ? 'ЗАЕЗД' : 'RACING';
     case 'finished':
-      return 'ФИНИШ';
+      return lang === 'ru' ? 'ФИНИШ' : 'FINISHED';
     default:
       return state.toUpperCase();
   }

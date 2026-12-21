@@ -8,9 +8,10 @@ use draggy_core::mock::{MockCircuitGenerator, MockDragGenerator};
 use draggy_core::scs_shm::ScsSharedMemorySource;
 use draggy_core::{
     CircuitEngine, CircuitEvent, ClientMsg, DragEngine, DragEvent, DragMetrics, DriverInfo,
-    DriverStatus, FinalEntry, FreeDragyEngine, FreeDragyEvent, GameKind, Gate2D, GateKind,
-    GateSplitRecord, RaceMode, Regulations, RoomPhase, ServerMsg, StandingEntry, StartType,
-    StartZone, TelemetrySnapshot, TelemetrySource, TrackConfig, TrackRecorder, TrailPoint, Vec2,
+    DriverRole, DriverStatus, FinalEntry, FreeDragyEngine, FreeDragyEvent, GameKind, Gate2D,
+    GateKind, GateSplitRecord, RaceMode, Regulations, RoomPhase, ServerMsg, StandingEntry,
+    StartType, StartZone, TelemetrySnapshot, TelemetrySource, TrackConfig, TrackRecorder,
+    TrailPoint, Vec2,
 };
 use draggy_server::ServerHandle;
 use draggy_server::db::Database;
@@ -52,6 +53,22 @@ fn default_hotkey_lights() -> String {
 fn default_hotkey_reset() -> String {
     "F8".into()
 }
+fn default_language() -> String {
+    "auto".into()
+}
+fn default_speed_board_rect() -> WidgetRect {
+    WidgetRect {
+        x: 24.0,
+        y: 280.0,
+        visible: false,
+    }
+}
+fn default_obs_w() -> u32 {
+    1920
+}
+fn default_obs_h() -> u32 {
+    1080
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -87,6 +104,9 @@ pub struct AppSettings {
     pub hotkey_reset: String,
     #[serde(default)]
     pub discord_webhook: String,
+    /// "auto" (system language) | "ru" | "en"
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for AppSettings {
@@ -110,6 +130,7 @@ impl Default for AppSettings {
             hotkey_lights: "F7".into(),
             hotkey_reset: "F8".into(),
             discord_webhook: String::new(),
+            language: "auto".into(),
         }
     }
 }
@@ -127,6 +148,8 @@ pub struct HudWidgetLayout {
     pub minimap: WidgetRect,
     pub standings: WidgetRect,
     pub lights: WidgetRect,
+    #[serde(default = "default_speed_board_rect")]
+    pub speed_board: WidgetRect,
 }
 
 impl Default for HudWidgetLayout {
@@ -136,6 +159,76 @@ impl Default for HudWidgetLayout {
             minimap: WidgetRect { x: 850.0, y: 550.0, visible: true },
             standings: WidgetRect { x: 24.0, y: 24.0, visible: true },
             lights: WidgetRect { x: 520.0, y: 32.0, visible: true },
+            speed_board: default_speed_board_rect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObsWidgetItem {
+    pub id: String,
+    /// "speedometer" | "standings" | "speed_board" | "lights" | "drag_metrics" | "race_header"
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default = "default_f32_one")]
+    pub scale: f32,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObsOverlayLayout {
+    #[serde(default = "default_obs_w")]
+    pub canvas_width: u32,
+    #[serde(default = "default_obs_h")]
+    pub canvas_height: u32,
+    #[serde(default = "default_f32_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub widgets: Vec<ObsWidgetItem>,
+}
+
+impl Default for ObsOverlayLayout {
+    fn default() -> Self {
+        Self {
+            canvas_width: 1920,
+            canvas_height: 1080,
+            opacity: 0.9,
+            widgets: vec![
+                ObsWidgetItem {
+                    id: "obs-lights".into(),
+                    kind: "lights".into(),
+                    x: 820.0,
+                    y: 28.0,
+                    scale: 1.0,
+                    visible: true,
+                },
+                ObsWidgetItem {
+                    id: "obs-standings".into(),
+                    kind: "standings".into(),
+                    x: 28.0,
+                    y: 28.0,
+                    scale: 1.0,
+                    visible: true,
+                },
+                ObsWidgetItem {
+                    id: "obs-speed-board".into(),
+                    kind: "speed_board".into(),
+                    x: 28.0,
+                    y: 360.0,
+                    scale: 1.0,
+                    visible: true,
+                },
+                ObsWidgetItem {
+                    id: "obs-speedometer".into(),
+                    kind: "speedometer".into(),
+                    x: 1590.0,
+                    y: 830.0,
+                    scale: 1.0,
+                    visible: true,
+                },
+            ],
         }
     }
 }
@@ -176,7 +269,10 @@ pub struct HudSnapshot {
     pub my_driver_id: Option<String>,
     pub is_host: bool,
     pub spectator_mode: bool,
+    pub my_role: String,
+    pub is_judge: bool,
     pub speed_unit: String,
+    pub language: String,
     pub kicked_message: Option<String>,
     pub drivers: Vec<DriverInfo>,
     pub track_name: Option<String>,
@@ -190,6 +286,7 @@ pub struct HudSnapshot {
     pub gate_splits: Vec<GateSplitRecord>,
     pub final_results: Vec<FinalEntry>,
     pub widget_layout: HudWidgetLayout,
+    pub obs_layout: ObsOverlayLayout,
     pub hud_scale: f32,
     pub hud_opacity: f32,
     pub auto_hide_hud: bool,
@@ -245,7 +342,10 @@ impl Default for HudSnapshot {
             my_driver_id: None,
             is_host: false,
             spectator_mode: false,
+            my_role: "racer".into(),
+            is_judge: false,
             speed_unit: "auto".into(),
+            language: "auto".into(),
             kicked_message: None,
             drivers: Vec::new(),
             track_name: None,
@@ -259,6 +359,7 @@ impl Default for HudSnapshot {
             gate_splits: Vec::new(),
             final_results: Vec::new(),
             widget_layout: HudWidgetLayout::default(),
+            obs_layout: ObsOverlayLayout::default(),
             hud_scale: 1.0,
             hud_opacity: 0.9,
             auto_hide_hud: false,
@@ -1391,6 +1492,35 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                             for m in ws_msgs {
                                 rt.send_ws(m);
                             }
+                            // Broadcast live speed/position at ~4 Hz whenever in a multiplayer room as a Racer
+                            // so spectators & stream speed leaderboards always see live speeds even in Lobby/Countdown.
+                            if tick_count % 30 == 0
+                                && rt.ws_out_tx.is_some()
+                                && !rt.hud.spectator_mode
+                            {
+                                let (lap, gate_idx, dist_to_next_m) = match &rt.engine {
+                                    ActiveEngine::Circuit(eng) => (
+                                        eng.current_lap(),
+                                        eng.last_crossed_gate_idx(),
+                                        eng.dist_to_next_gate_m(&snap),
+                                    ),
+                                    ActiveEngine::Drag(eng) => (
+                                        1,
+                                        eng.next_gate_idx(),
+                                        eng.dist_to_next_gate_m(&snap),
+                                    ),
+                                    _ => (0, 0, f32::MAX),
+                                };
+                                rt.send_ws(ClientMsg::Progress {
+                                    lap,
+                                    gate_idx,
+                                    dist_to_next_m,
+                                    speed_kph: snap.speed_kph().max(0.0),
+                                    pos_x: snap.pos_x,
+                                    pos_z: snap.pos_z,
+                                    heading_rad: snap.heading_rad,
+                                });
+                            }
                         }
                         Err(_) => {
                             if rt.hud.connected_telemetry {
@@ -1423,6 +1553,7 @@ pub async fn connect_ws_room(
     driver_name: String,
     truck_label: String,
     password: Option<String>,
+    role: DriverRole,
 ) -> Result<(), String> {
     let (ws_stream, _) = tokio_tungstenite::connect_async(&server_url)
         .await
@@ -1435,6 +1566,8 @@ pub async fn connect_ws_room(
     let t_ms = {
         let mut rt = runtime.lock().unwrap();
         rt.hud.kicked_message = None;
+        rt.hud.my_role = role.as_str().into();
+        rt.hud.spectator_mode = role.is_non_racer();
         rt.epoch.elapsed().as_millis() as u64
     };
     let _ = out_tx.send(ClientMsg::Ping { client_t_ms: t_ms });
@@ -1443,6 +1576,7 @@ pub async fn connect_ws_room(
         driver_name,
         truck_label,
         password,
+        role,
     });
 
     let rt_clone = runtime.clone();
@@ -1507,8 +1641,16 @@ pub async fn connect_ws_room(
                                     rt.hud.room_code = Some(room_code);
                                     rt.hud.room_has_password = has_password;
                                     rt.hud.host_id = Some(host_id.clone());
-                                    if let Some(my_id) = &rt.hud.my_driver_id {
-                                        rt.hud.is_host = my_id == &host_id;
+                                    if let Some(my_id) = rt.hud.my_driver_id.clone() {
+                                        rt.hud.is_host = my_id == host_id;
+                                        let any_explicit_judge =
+                                            drivers.iter().any(|d| d.role == DriverRole::Judge);
+                                        if let Some(me) = drivers.iter().find(|d| d.driver_id == my_id) {
+                                            rt.hud.my_role = me.role.as_str().into();
+                                            rt.hud.spectator_mode = me.role.is_non_racer();
+                                            rt.hud.is_judge = me.role == DriverRole::Judge
+                                                || (rt.hud.is_host && !any_explicit_judge);
+                                        }
                                     }
                                     rt.hud.drivers = drivers;
                                     rt.hud.room_phase = match phase {

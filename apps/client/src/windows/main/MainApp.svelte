@@ -6,6 +6,7 @@
     formatRaceState,
     formatSpeed,
     type AppSettings,
+    type DriverRole,
     type GameInstallStatus,
     type HudSnapshot,
     type HudWidgetLayout,
@@ -13,9 +14,11 @@
     type TrackConfig,
     type UpdateInfo,
   } from '../../lib/types';
+  import { resolveLang, tr, type LanguagePref } from '../../lib/i18n';
   import TrackMiniMap from '../../lib/TrackMiniMap.svelte';
   import TrackEditor from '../../lib/TrackEditor.svelte';
   import TrailMap from '../../lib/TrailMap.svelte';
+  import ObsEditor from '../../lib/ObsEditor.svelte';
   import CompareRuns, { type CompareRunItem } from '../../lib/CompareRuns.svelte';
   import { exportDragyResultCardPng } from '../../lib/exportCard';
   import { playPersonalBest, setSoundVolume } from '../../lib/sound';
@@ -62,6 +65,12 @@
   let roomCode = $state('DRAG01');
   let roomPassword = $state('');
   let speedUnit = $state<'auto' | 'kph' | 'mph'>('auto');
+  let language = $state<LanguagePref>('auto');
+  let lang = $derived(resolveLang(language));
+  let joinRole = $state<'racer' | 'spectator'>('racer');
+  let anyExplicitJudge = $derived(
+    (hud?.drivers ?? []).some((d) => d.role === 'judge'),
+  );
   let githubRepo = $state('Vosmyerka/draggy');
   let hudScale = $state(1.0);
   let hudOpacity = $state(0.9);
@@ -192,7 +201,7 @@
   let step1Ready = $derived(Boolean(hud?.connected_telemetry));
   let step2Ready = $derived(sessionMode === 'solo' || connectedRoom);
   let step3Ready = $derived(Boolean(hud?.track_name));
-  let canControlRace = $derived(!connectedRoom || Boolean(hud?.is_host));
+  let canControlRace = $derived(!connectedRoom || Boolean(hud?.is_host || hud?.is_judge));
 
   async function refreshLogs() {
     try {
@@ -241,6 +250,7 @@
       await invoke('subscribe_hud', { onEvent: channel });
       const saved = await invoke<AppSettings>('get_settings');
       speedUnit = saved.speed_unit;
+      language = (saved.language as LanguagePref) ?? 'auto';
       serverUrl = saved.vps_server_url;
       driverName = saved.driver_name;
       truckLabel = saved.truck_label;
@@ -339,8 +349,12 @@
     section = 'track';
   }
 
-  async function saveAppSettings(unitOverride?: 'auto' | 'kph' | 'mph') {
+  async function saveAppSettings(
+    unitOverride?: 'auto' | 'kph' | 'mph',
+    langOverride?: LanguagePref,
+  ) {
     if (unitOverride) speedUnit = unitOverride;
+    if (langOverride) language = langOverride;
     errorMsg = null;
     try {
       await invoke('save_settings', {
@@ -363,9 +377,34 @@
           hotkey_lights: hotkeyLights,
           hotkey_reset: hotkeyReset,
           discord_webhook: discordWebhook.trim(),
+          language,
         },
       });
-      statusMsg = 'Настройки сохранены';
+      statusMsg = tr(lang, 'Настройки сохранены', 'Settings saved');
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+
+  async function fetchSteamNickname() {
+    errorMsg = null;
+    try {
+      const nick = await invoke<string | null>('get_steam_nickname');
+      if (nick && nick.trim().length > 0) {
+        driverName = nick.trim();
+        await saveAppSettings();
+        statusMsg = tr(
+          lang,
+          `Ник подтянут из Steam: ${driverName}`,
+          `Steam nickname loaded: ${driverName}`,
+        );
+      } else {
+        errorMsg = tr(
+          lang,
+          'Не удалось найти ник Steam (убедитесь, что Steam установлен и вы вошли в аккаунт)',
+          'Could not detect Steam nickname (make sure Steam is installed and logged in)',
+        );
+      }
     } catch (e) {
       errorMsg = String(e);
     }
@@ -540,6 +579,7 @@
         driverName,
         truckLabel,
         password: roomPassword.trim().length > 0 ? roomPassword.trim() : null,
+        role: joinRole,
       });
       connectedRoom = true;
       sessionMode = 'multiplayer';
@@ -559,6 +599,7 @@
         driverName,
         truckLabel,
         password: roomPassword.trim().length > 0 ? roomPassword.trim() : null,
+        role: joinRole,
       });
       connectedRoom = true;
       sessionMode = 'multiplayer';
@@ -578,7 +619,29 @@
     errorMsg = null;
     const next = !(hud?.spectator_mode ?? false);
     await invoke('set_spectator_mode', { spectator: next });
-    statusMsg = next ? 'Включён режим судьи / наблюдателя' : 'Вы снова участвуете как гонщик';
+    statusMsg = next
+      ? tr(lang, 'Включён режим наблюдателя (виджеты доступны, без участия в гонке)', 'Spectator mode enabled (widgets active, not racing)')
+      : tr(lang, 'Вы снова участвуете как гонщик', 'Switched back to Racer');
+  }
+
+  async function changeDriverRole(targetDriverId: string, role: DriverRole, targetName: string) {
+    errorMsg = null;
+    try {
+      await invoke('host_set_driver_role', { targetDriverId, role });
+      const roleLabel =
+        role === 'judge'
+          ? tr(lang, 'Судья', 'Judge')
+          : role === 'spectator'
+            ? tr(lang, 'Наблюдатель', 'Spectator')
+            : tr(lang, 'Гонщик', 'Racer');
+      statusMsg = tr(
+        lang,
+        `Роль участника ${targetName} изменена на «${roleLabel}»`,
+        `Changed ${targetName}'s role to ${roleLabel}`,
+      );
+    } catch (e) {
+      errorMsg = String(e);
+    }
   }
 
   async function transferAdminTo(targetDriverId: string, targetName: string) {
@@ -690,6 +753,7 @@
         driverName,
         truckLabel,
         password: roomPassword.trim().length > 0 ? roomPassword.trim() : null,
+        role: joinRole,
       });
       connectedRoom = true;
       localServerRunning = true;
@@ -716,6 +780,7 @@
         driverName,
         truckLabel,
         password: roomPassword.trim().length > 0 ? roomPassword.trim() : null,
+        role: joinRole,
       });
       roomCode = joinedCode;
       connectedRoom = true;
@@ -897,6 +962,9 @@
       minimap: { ...hud.widget_layout.minimap },
       standings: { ...hud.widget_layout.standings },
       lights: { ...hud.widget_layout.lights },
+      speed_board: hud.widget_layout.speed_board
+        ? { ...hud.widget_layout.speed_board }
+        : { x: 24, y: 280, visible: false },
     };
     next[key].visible = !next[key].visible;
     await invoke('save_widget_layout', { layout: next });
@@ -928,12 +996,12 @@
       <!-- Clean Primary Navigation -->
       <div class="p-3 space-y-1">
         {#each [
-          ['race', '🏁', 'Заезд и приборы'],
-          ['track', '🗺️', 'Трассы и Dragy'],
-          ['mode', '👥', 'Соло / Комната'],
-          ['history', '🏆', 'История и рекорды'],
-          ['hud', '🎛️', 'HUD и OBS'],
-          ['settings', '⚙️', 'Настройки'],
+          ['race', '🏁', tr(lang, 'Заезд и приборы', 'Race & Telemetry')],
+          ['track', '🗺️', tr(lang, 'Трассы и Dragy', 'Tracks & Dragy')],
+          ['mode', '👥', tr(lang, 'Соло / Комната', 'Solo / Room')],
+          ['history', '🏆', tr(lang, 'История и рекорды', 'History & Records')],
+          ['hud', '🎛️', tr(lang, 'HUD и OBS', 'HUD & OBS')],
+          ['settings', '⚙️', tr(lang, 'Настройки', 'Settings')],
         ] as [id, icon, label]}
           <button
             onclick={() => {
@@ -965,9 +1033,9 @@
     <!-- Bottom Live Status Widget -->
     <div class="p-3 border-t border-zinc-800/80 space-y-2 text-[11px]">
       <div class="flex items-center justify-between px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-800">
-        <span class="text-zinc-400">Телеметрия</span>
+        <span class="text-zinc-400">{tr(lang, 'Телеметрия', 'Telemetry')}</span>
         <span class="font-bold {hud?.connected_telemetry ? 'text-emerald-400' : 'text-amber-400'}">
-          {hud?.connected_telemetry ? `OK · ${hud.game}` : 'Ожидание'}
+          {hud?.connected_telemetry ? `OK · ${hud.game}` : tr(lang, 'Ожидание', 'Waiting')}
         </span>
       </div>
       <div class="flex gap-1.5">
@@ -977,14 +1045,14 @@
             ? 'bg-amber-500 text-zinc-950 border-amber-400'
             : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'}"
         >
-          {hud?.overlay_edit_mode ? 'Фиксировать' : `✥ HUD (${hotkeyHud || '—'})`}
+          {hud?.overlay_edit_mode ? tr(lang, 'Фиксировать', 'Lock HUD') : `✥ HUD (${hotkeyHud || '—'})`}
         </button>
         <button
           onclick={toggleOverlay}
           class="px-2.5 py-1.5 rounded-lg border cursor-pointer {overlayVisible
             ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
             : 'bg-zinc-800 border-zinc-700 text-zinc-400'}"
-          title="Показать / скрыть оверлей ({hotkeyToggleHud || '—'})"
+          title={tr(lang, `Показать / скрыть оверлей (${hotkeyToggleHud || '—'})`, `Show / hide overlay (${hotkeyToggleHud || '—'})`)}
         >
           {overlayVisible ? '👁' : '🚫'}
         </button>
@@ -1000,9 +1068,9 @@
         <button
           onclick={() => (section = 'track')}
           class="font-bold text-zinc-100 hover:text-amber-400 transition truncate cursor-pointer"
-          title="Выбрать трассу"
+          title={tr(lang, 'Выбрать трассу', 'Select track')}
         >
-          {hud?.track_name ?? 'Трасса не выбрана'}
+          {hud?.track_name ?? tr(lang, 'Трасса не выбрана', 'No track selected')}
         </button>
         {#if connectedRoom}
           <button
@@ -1013,15 +1081,27 @@
           </button>
           <span class="px-2 py-0.5 rounded-full font-bold {hud?.is_host
             ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-            : 'bg-zinc-800 text-zinc-300'}">
-            {hud?.is_host ? '👑 Админ' : '🏁 Гонщик'}
+            : hud?.my_role === 'judge'
+              ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+              : hud?.spectator_mode
+                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                : 'bg-zinc-800 text-zinc-300'}">
+            {#if hud?.is_host}
+              👑 {tr(lang, 'Админ', 'Admin')}{hud?.is_judge ? ` · ⚖️ ${tr(lang, 'Судья', 'Judge')}` : ''}
+            {:else if hud?.my_role === 'judge'}
+              ⚖️ {tr(lang, 'Судья', 'Judge')}
+            {:else if hud?.spectator_mode}
+              👁 {tr(lang, 'Наблюдатель', 'Spectator')}
+            {:else}
+              🏁 {tr(lang, 'Гонщик', 'Racer')}
+            {/if}
           </span>
         {:else}
           <button
             onclick={() => (section = 'mode')}
             class="px-2 py-0.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-400 cursor-pointer"
           >
-            Соло
+            {tr(lang, 'Соло', 'Solo')}
           </button>
         {/if}
       </div>
@@ -1209,7 +1289,7 @@
       {:else if section === 'mode'}
         <div class="max-w-3xl space-y-5">
           <div>
-            <h2 class="text-xl font-black">Шаг 2 · Формат заезда</h2>
+            <h2 class="text-xl font-black">{tr(lang, 'Шаг 2 · Формат заезда', 'Step 2 · Session Mode')}</h2>
             <p class="text-xs text-zinc-400 mt-1">
               Выберите одиночный заезд (сервер не нужен) или создайте/войдите в комнату для гонок с друзьями.
             </p>
@@ -1218,11 +1298,20 @@
           <!-- Driver Profile -->
           <div class="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <label class="space-y-1">
-              <span class="text-zinc-400">Ваше имя гонщика</span>
-              <input
-                bind:value={driverName}
-                class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 focus:border-amber-500 outline-none"
-              />
+              <span class="text-zinc-400">{tr(lang, 'Ваше имя гонщика', 'Driver Name')}</span>
+              <div class="flex gap-1.5">
+                <input
+                  bind:value={driverName}
+                  class="flex-1 min-w-0 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 focus:border-amber-500 outline-none"
+                />
+                <button
+                  onclick={fetchSteamNickname}
+                  title={tr(lang, 'Подтянуть никнейм из локального клиента Steam', 'Fetch nickname from local Steam client')}
+                  class="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-sky-500 hover:text-zinc-950 text-sky-300 font-bold transition cursor-pointer shrink-0"
+                >
+                  🎮 Steam
+                </button>
+              </div>
             </label>
             <label class="space-y-1">
               <span class="text-zinc-400">Авто / ТС {hud?.detected_vehicle ? '(автоопределено из игры)' : '(подпись в таблице)'}</span>
@@ -1241,16 +1330,16 @@
               : 'bg-zinc-900/60 border-zinc-800'}">
               <div class="space-y-1.5">
                 <div class="text-2xl">🏎️</div>
-                <h3 class="text-base font-bold">Одиночный заезд (Соло)</h3>
+                <h3 class="text-base font-bold">{tr(lang, 'Одиночный заезд (Соло)', 'Solo Session')}</h3>
                 <p class="text-xs text-zinc-400">
-                  Никаких серверов и комнат. Идеально для замеров 0–60 MPH, 402 м и тренировок по кругам.
+                  {tr(lang, 'Никаких серверов и комнат. Идеально для замеров 0–60 MPH, 402 м и тренировок по кругам.', 'No servers or rooms required. Ideal for 0–60 MPH, 1/4 mile runs, and solo circuit practice.')}
                 </p>
               </div>
               <button
                 onclick={chooseSoloAndContinue}
                 class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs cursor-pointer"
               >
-                Выбрать Соло и перейти к трассе →
+                {tr(lang, 'Выбрать Соло и перейти к трассе →', 'Choose Solo & Select Track →')}
               </button>
             </div>
 
@@ -1260,16 +1349,16 @@
               : 'bg-zinc-900/60 border-zinc-800'}">
               <div class="space-y-1.5">
                 <div class="text-2xl">🌐</div>
-                <h3 class="text-base font-bold">Мультиплеер (Комната)</h3>
+                <h3 class="text-base font-bold">{tr(lang, 'Мультиплеер (Комната)', 'Multiplayer (Room)')}</h3>
                 <p class="text-xs text-zinc-400">
-                  Синхронный светофор, общая таблица позиций Live Timing, отрывы и сравнение отсечек всех участников.
+                  {tr(lang, 'Синхронный светофор, общая таблица позиций Live Timing, отрывы и сравнение отсечек всех участников.', 'Synchronized start lights, Live Timing standings, gaps, and split comparisons for all racers.')}
                 </p>
               </div>
               <button
                 onclick={() => (sessionMode = 'multiplayer')}
                 class="w-full py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-bold text-xs cursor-pointer"
               >
-                Настроить комнату ↓
+                {tr(lang, 'Настроить комнату ↓', 'Configure Room ↓')}
               </button>
             </div>
           </div>
@@ -1277,6 +1366,38 @@
           <!-- Multiplayer Room Panel -->
           {#if sessionMode === 'multiplayer' || connectedRoom}
             <div class="p-5 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-4">
+              <!-- Role selector before joining a room -->
+              <div class="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
+                <div>
+                  <div class="font-bold text-zinc-200">{tr(lang, 'Роль при входе в комнату', 'Role when joining room')}</div>
+                  <div class="text-[11px] text-zinc-400">
+                    {tr(
+                      lang,
+                      'Наблюдатель не участвует в гонке, но видит все виджеты и скорости участников (судью назначает админ комнаты)',
+                      'Spectators do not race, but see all widgets and live speeds (Judges are appointed by the room admin)',
+                    )}
+                  </div>
+                </div>
+                <div class="flex gap-1.5 shrink-0">
+                  <button
+                    onclick={() => (joinRole = 'racer')}
+                    class="px-3 py-1.5 rounded-lg font-bold cursor-pointer {joinRole === 'racer'
+                      ? 'bg-amber-500 text-zinc-950'
+                      : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}"
+                  >
+                    🏎 {tr(lang, 'Гонщик', 'Racer')}
+                  </button>
+                  <button
+                    onclick={() => (joinRole = 'spectator')}
+                    class="px-3 py-1.5 rounded-lg font-bold cursor-pointer {joinRole === 'spectator'
+                      ? 'bg-sky-500 text-zinc-950'
+                      : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}"
+                  >
+                    👁 {tr(lang, 'Наблюдатель', 'Spectator')}
+                  </button>
+                </div>
+              </div>
+
               <div class="flex flex-wrap gap-2 text-xs">
                 <button
                   onclick={() => (mpRole = 'p2p')}
@@ -1468,74 +1589,129 @@
 
               {#if connectedRoom}
                 <div class="pt-3 border-t border-zinc-800 space-y-3">
-                  <!-- Ready Check + Spectator / Judge Mode Toggle -->
+                  <!-- Ready Check + Spectator Mode Toggle -->
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
                     <div class="flex items-center justify-between p-3 rounded-xl bg-zinc-950 border border-zinc-800">
                       <div>
-                        <div class="font-bold text-zinc-200">Готовность к старту</div>
-                        <div class="text-[11px] text-zinc-400">Отметьте, когда встали на линию</div>
+                        <div class="font-bold text-zinc-200">{tr(lang, 'Готовность к старту', 'Start Ready Check')}</div>
+                        <div class="text-[11px] text-zinc-400">
+                          {hud?.spectator_mode
+                            ? tr(lang, 'Не требуется для наблюдателей и судей', 'Not required for Spectators & Judges')
+                            : tr(lang, 'Отметьте, когда встали на линию', 'Mark ready when staged on the line')}
+                        </div>
                       </div>
                       <button
                         onclick={toggleReady}
-                        class="px-3 py-1.5 rounded-lg font-bold cursor-pointer {myReady
+                        disabled={hud?.spectator_mode}
+                        class="px-3 py-1.5 rounded-lg font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed {myReady && !hud?.spectator_mode
                           ? 'bg-emerald-500 text-zinc-950'
                           : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'}"
                       >
-                        {myReady ? '✓ Готов' : 'Не готов'}
+                        {myReady && !hud?.spectator_mode ? tr(lang, '✓ Готов', '✓ Ready') : tr(lang, 'Не готов', 'Not ready')}
                       </button>
                     </div>
                     <div class="flex items-center justify-between p-3 rounded-xl bg-zinc-950 border border-zinc-800">
                       <div>
-                        <div class="font-bold text-zinc-200">Режим судьи</div>
-                        <div class="text-[11px] text-zinc-400">Не попадает в таблицу результатов</div>
+                        <div class="font-bold text-zinc-200">{tr(lang, 'Моя роль в комнате', 'My Room Role')}</div>
+                        <div class="text-[11px] text-zinc-400">
+                          {hud?.my_role === 'judge'
+                            ? tr(lang, 'Вы назначены судьёй комнаты (управление стартом и сбросом)', 'You are appointed as Judge (can start & reset race)')
+                            : hud?.spectator_mode
+                              ? tr(lang, 'Наблюдатель: не участвует в гонке, видит все виджеты', 'Spectator: not racing, sees all widgets')
+                              : tr(lang, 'Участвует в заезде и таблице результатов', 'Participating in the race & standings')}
+                        </div>
                       </div>
                       <button
                         onclick={toggleSpectatorMode}
-                        class="px-3 py-1.5 rounded-lg font-bold cursor-pointer {hud?.spectator_mode
-                          ? 'bg-sky-500 text-zinc-950'
-                          : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'}"
+                        class="px-3 py-1.5 rounded-lg font-bold cursor-pointer {hud?.my_role === 'judge'
+                          ? 'bg-purple-500 text-zinc-950'
+                          : hud?.spectator_mode
+                            ? 'bg-sky-500 text-zinc-950'
+                            : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'}"
                       >
-                        {hud?.spectator_mode ? '👁 Судья ВКЛ' : 'Гонщик'}
+                        {hud?.my_role === 'judge'
+                          ? tr(lang, '⚖️ Судья', '⚖️ Judge')
+                          : hud?.spectator_mode
+                            ? tr(lang, '👁 Наблюдатель', '👁 Spectator')
+                            : tr(lang, '🏎 Гонщик', '🏎 Racer')}
                       </button>
                     </div>
                   </div>
 
-                  <!-- Roster with Roles & Transfer Admin -->
+                  <!-- Roster with Roles, Admin Role Selector & Transfer Admin -->
                   <div class="space-y-1.5">
-                    <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                      Участники комнаты ({hud?.drivers.length ?? 0})
+                    <div class="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                      <span>{tr(lang, 'Участники комнаты', 'Room Participants')} ({hud?.drivers.length ?? 0})</span>
+                      {#if !anyExplicitJudge}
+                        <span class="text-[10px] font-normal normal-case text-amber-300/80">
+                          {tr(lang, 'Судья не назначен — обязанности судьи у админа комнаты', 'No Judge assigned — room Admin acts as Judge')}
+                        </span>
+                      {/if}
                     </div>
                     <div class="space-y-1.5">
                       {#each hud?.drivers ?? [] as d}
-                        <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs">
-                          <div class="flex items-center gap-2">
+                        {@const effRole: DriverRole = d.role ?? (d.spectator ? 'spectator' : 'racer')}
+                        {@const isRowHost = d.driver_id === hud?.host_id}
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs">
+                          <div class="flex flex-wrap items-center gap-1.5">
                             <span class="font-bold text-zinc-100">{d.name}</span>
                             <span class="text-[11px] text-zinc-500">({d.truck_label})</span>
-                            {#if d.driver_id === hud?.host_id}
-                              <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">👑 Админ</span>
-                            {:else}
-                              <span class="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 text-[10px]">Гонщик</span>
+                            {#if isRowHost}
+                              <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                                👑 {tr(lang, 'Админ', 'Admin')}
+                              </span>
                             {/if}
-                            {#if d.spectator}
-                              <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold">👁 Судья</span>
-                            {:else if d.ready}
-                              <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">✓ Готов</span>
+                            {#if effRole === 'judge' || (isRowHost && !anyExplicitJudge)}
+                              <span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] font-bold">
+                                ⚖️ {tr(lang, 'Судья', 'Judge')}
+                              </span>
+                            {/if}
+                            {#if effRole === 'spectator'}
+                              <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold">
+                                👁 {tr(lang, 'Наблюдатель', 'Spectator')}
+                              </span>
+                            {:else if effRole === 'racer'}
+                              <span class="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px]">
+                                🏎 {tr(lang, 'Гонщик', 'Racer')}
+                              </span>
+                              {#if d.ready}
+                                <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                                  ✓ {tr(lang, 'Готов', 'Ready')}
+                                </span>
+                              {/if}
                             {/if}
                           </div>
-                          {#if hud?.is_host && d.driver_id !== hud?.my_driver_id}
+                          {#if hud?.is_host}
                             <div class="flex items-center gap-1.5">
-                              <button
-                                onclick={() => transferAdminTo(d.driver_id, d.name)}
-                                class="px-2.5 py-1 rounded bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-300 text-[11px] font-semibold transition cursor-pointer"
+                              <select
+                                value={effRole}
+                                onchange={(e) =>
+                                  changeDriverRole(
+                                    d.driver_id,
+                                    (e.currentTarget as HTMLSelectElement).value as DriverRole,
+                                    d.name,
+                                  )}
+                                title={tr(lang, 'Изменить роль участника', 'Change participant role')}
+                                class="px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-zinc-200 text-[11px] font-semibold cursor-pointer focus:border-amber-500 outline-none"
                               >
-                                Передать админку
-                              </button>
-                              <button
-                                onclick={() => kickParticipant(d.driver_id, d.name)}
-                                class="px-2.5 py-1 rounded bg-red-500/15 border border-red-500/30 hover:bg-red-500 hover:text-white text-red-300 text-[11px] font-semibold transition cursor-pointer"
-                              >
-                                Кикнуть
-                              </button>
+                                <option value="racer">🏎 {tr(lang, 'Гонщик', 'Racer')}</option>
+                                <option value="spectator">👁 {tr(lang, 'Наблюдатель', 'Spectator')}</option>
+                                <option value="judge">⚖️ {tr(lang, 'Судья', 'Judge')}</option>
+                              </select>
+                              {#if d.driver_id !== hud?.my_driver_id}
+                                <button
+                                  onclick={() => transferAdminTo(d.driver_id, d.name)}
+                                  class="px-2.5 py-1 rounded bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-300 text-[11px] font-semibold transition cursor-pointer"
+                                >
+                                  {tr(lang, 'Передать админку', 'Make Admin')}
+                                </button>
+                                <button
+                                  onclick={() => kickParticipant(d.driver_id, d.name)}
+                                  class="px-2.5 py-1 rounded bg-red-500/15 border border-red-500/30 hover:bg-red-500 hover:text-white text-red-300 text-[11px] font-semibold transition cursor-pointer"
+                                >
+                                  {tr(lang, 'Кикнуть', 'Kick')}
+                                </button>
+                              {/if}
                             </div>
                           {/if}
                         </div>
@@ -1548,7 +1724,7 @@
                       onclick={() => (section = 'track')}
                       class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs cursor-pointer"
                     >
-                      Далее: Выбор трассы →
+                      {tr(lang, 'Далее: Выбор трассы →', 'Next: Select Track →')}
                     </button>
                   </div>
                 </div>
@@ -1562,7 +1738,7 @@
         <div class="max-w-4xl space-y-5">
           <div class="flex items-center justify-between">
             <div>
-              <h2 class="text-xl font-black">Шаг 3 · Трасса и параметры</h2>
+              <h2 class="text-xl font-black">{tr(lang, 'Шаг 3 · Трасса и параметры', 'Step 3 · Track & Setup')}</h2>
               <p class="text-xs text-zinc-400 mt-1">
                 Поставьте быстрый Drag прямо перед собой, выберите сохранённую трассу или разметьте новую в игре.
               </p>
@@ -1599,7 +1775,7 @@
           {#if trackTab === 'free_dragy'}
             <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-4">
               <div>
-                <h3 class="text-base font-bold">🚀 Свободный режим Free Dragy / Roll (без ворот)</h3>
+                <h3 class="text-base font-bold">🚀 {tr(lang, 'Свободный режим Free Dragy / Roll (без ворот)', 'Free Dragy / Roll Mode (no gates)')}</h3>
                 <p class="text-xs text-zinc-400 mt-1">
                   Едьте по любой дороге (прямой или извилистой) — ворота не нужны!
                 </p>
@@ -1652,7 +1828,7 @@
             <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-col md:flex-row gap-6 items-center">
               <div class="flex-1 space-y-4">
                 <div>
-                  <h3 class="text-base font-bold">Быстрый Drag строго по вашему курсу</h3>
+                  <h3 class="text-base font-bold">{tr(lang, 'Быстрый Drag строго по вашему курсу', 'Quick Drag Straight Ahead')}</h3>
                   <p class="text-xs text-zinc-400 mt-1">
                     Встаньте на прямой дороге в игре и выберите дистанцию — DRAGGY поставит зону старта под вами, а финишную линию строго впереди. Просто трогайтесь с места!
                   </p>
@@ -1998,7 +2174,7 @@
           <!-- Multiplayer Live Standings (only when drivers exist) -->
           {#if hud && hud.standings.length > 0}
             <section class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800">
-              <h3 class="text-sm font-bold mb-2">Live Standings (Комната {hud.room_code})</h3>
+              <h3 class="text-sm font-bold mb-2">Live Standings ({tr(lang, 'Комната', 'Room')} {hud.room_code})</h3>
               <table class="w-full text-xs tabular-nums">
                 <thead class="text-zinc-500 border-b border-zinc-800">
                   <tr class="text-left">
@@ -2032,7 +2208,7 @@
             {@const dm = hud.drag_metrics}
             <section class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
               <div class="flex items-center justify-between">
-                <h3 class="text-sm font-bold text-amber-400">🚀 Приборная панель Dragy ({spd.unit})</h3>
+                <h3 class="text-sm font-bold text-amber-400">🚀 {tr(lang, 'Приборная панель Dragy', 'Dragy Performance Telemetry')} ({spd.unit})</h3>
                 {#if hud.track_mode === 'free_dragy'}
                   <span class="text-xs font-mono text-zinc-400">
                     Дистанция: <strong class="text-amber-300">{Math.round(hud.free_dragy_dist_m ?? 0)} / {Math.round(hud.free_dragy_target_m ?? 402)} м</strong>
@@ -2110,7 +2286,7 @@
           {#if hud?.track_mode !== 'free_dragy' || (hud?.gate_splits.length ?? 0) > 0}
           <section class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
             <div class="flex items-center justify-between">
-              <h3 class="text-sm font-bold">Прохождение точек и итоговые результаты</h3>
+              <h3 class="text-sm font-bold">{tr(lang, 'Прохождение точек и итоговые результаты', 'Gate Splits & Final Results')}</h3>
               <div class="flex items-center gap-2 text-xs text-zinc-400">
                 <span>Отсечек: {hud?.gate_splits.length ?? 0} · {spd.unit}</span>
                 {#if hud && hud.gate_splits.length > 0}
@@ -2197,7 +2373,7 @@
         <div class="max-w-4xl space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 class="text-xl font-black">История заездов и рекорды</h2>
+              <h2 class="text-xl font-black">{tr(lang, 'История заездов и рекорды', 'Race History & Records')}</h2>
               <p class="text-xs text-zinc-400 mt-1">Сохранённые протоколы (Соло + Мультиплеер + VPS) с картой маршрута и ТОП-10 по трассам.</p>
             </div>
             <div class="flex gap-2 text-xs">
@@ -2453,7 +2629,7 @@
       {:else if section === 'hud'}
         <div class="max-w-2xl space-y-5">
           <div>
-            <h2 class="text-xl font-black">Настройка виджетов HUD</h2>
+            <h2 class="text-xl font-black">{tr(lang, 'Настройка виджетов HUD и OBS', 'HUD & OBS Overlay Settings')}</h2>
             <p class="text-xs text-zinc-400 mt-1">
               Каждый элемент оверлея перемещается независимо по всему экрану. Нажмите <strong>«Режим расстановки (F9)»</strong>, перетащите виджеты в удобные места и снова нажмите <strong>F9</strong> — позиции сохранятся автоматически.
             </p>
@@ -2533,12 +2709,13 @@
           {#if hud?.widget_layout}
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               {#each [
-                ['speedometer', 'Спидометр и Dragy-таймер', 'Скорость (MPH/KMH), передача, RPM, 0–60 и 402м'],
-                ['minimap', 'Мини-карта трассы', 'Линии ворот, зона старта и стрелка грузовика'],
-                ['standings', 'Live Timing (Таблица позиций)', 'Позиции, круги и отрывы в мультиплеере'],
-                ['lights', 'Светофор старта', '5 красных огней обратного отсчёта и фальстарт']
+                ['speedometer', tr(lang, 'Спидометр и Dragy-таймер', 'Speedometer & Dragy Timer'), tr(lang, 'Скорость (MPH/KMH), передача, RPM, 0–60 и 402м', 'Speed (MPH/KMH), gear, RPM, 0–60 and 1/4 mi')],
+                ['minimap', tr(lang, 'Мини-карта трассы', 'Track Mini-Map'), tr(lang, 'Линии ворот, зона старта и стрелка грузовика', 'Gate lines, start zone and live vehicle arrows')],
+                ['standings', tr(lang, 'Live Timing (Таблица позиций)', 'Live Timing (Standings)'), tr(lang, 'Позиции, круги и отрывы в мультиплеере', 'Positions, laps and gaps in multiplayer')],
+                ['lights', tr(lang, 'Светофор старта', 'Start Lights'), tr(lang, '5 красных огней обратного отсчёта и фальстарт', '5 red countdown lights and false start alert')],
+                ['speed_board', tr(lang, '⚡ Скорость участников (Стрим)', '⚡ Live Speed Leaderboard'), tr(lang, 'Текущая скорость всех гонщиков для наблюдателей и стримеров', 'Live speed bars for all racers (for spectators & streamers)')]
               ] as [key, title, desc]}
-                {@const w = hud.widget_layout[key as keyof HudWidgetLayout]}
+                {@const w = hud.widget_layout[key as keyof HudWidgetLayout] ?? { x: 24, y: 280, visible: false }}
                 <div class="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 flex items-start justify-between gap-3">
                   <div>
                     <div class="font-bold text-sm">{title}</div>
@@ -2553,29 +2730,22 @@
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                       : 'bg-zinc-800 text-zinc-400'}"
                   >
-                    {w.visible ? 'Вкл' : 'Выкл'}
+                    {w.visible ? tr(lang, 'Вкл', 'On') : tr(lang, 'Выкл', 'Off')}
                   </button>
                 </div>
               {/each}
             </div>
           {/if}
 
-          <!-- OBS Browser Source (right inside HUD & OBS tab!) -->
-          <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div>
-              <div class="font-bold text-sm text-zinc-100">🎥 Оверлей для стримов (OBS Browser Source)</div>
-              <div class="text-zinc-400 mt-0.5">
-                Добавьте этот адрес в OBS как <strong>Browser Source</strong> (прозрачный фон, 1920×1080):
-                <code class="text-sky-300 ml-1">http://127.0.0.1:7789/obs</code>
-              </div>
-            </div>
-            <button
-              onclick={copyObsUrl}
-              class="px-4 py-2 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 hover:bg-sky-500/30 font-bold cursor-pointer"
-            >
-              Копировать URL для OBS
-            </button>
-          </div>
+          <!-- Visual Stream Overlay Editor (OBS Browser Source) -->
+          {#if hud?.obs_layout}
+            <ObsEditor
+              obsLayout={hud.obs_layout}
+              {lang}
+              onCopyUrl={copyObsUrl}
+              onStatus={(msg) => (statusMsg = msg)}
+            />
+          {/if}
         </div>
 
       <!-- ==================== SETTINGS (General / Plugin / Logs) ==================== -->
@@ -2583,13 +2753,13 @@
         <div class="max-w-3xl space-y-5">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 class="text-xl font-black">Настройки DRAGGY</h2>
+              <h2 class="text-xl font-black">{tr(lang, 'Настройки DRAGGY', 'DRAGGY Settings')}</h2>
             </div>
             <div class="flex gap-1.5 text-xs">
               {#each [
-                ['general', '⚙️ Основные'],
-                ['plugin', step1Ready ? '🔌 Плагин SCS ✓' : '🔌 Плагин SCS ⚠️'],
-                ['logs', `📄 Логи (${logs.length})`],
+                ['general', tr(lang, '⚙️ Основные', '⚙️ General')],
+                ['plugin', step1Ready ? tr(lang, '🔌 Плагин SCS ✓', '🔌 SCS Plugin ✓') : tr(lang, '🔌 Плагин SCS ⚠️', '🔌 SCS Plugin ⚠️')],
+                ['logs', `${tr(lang, '📄 Логи', '📄 Logs')} (${logs.length})`],
               ] as [tabId, tabLabel]}
                 <button
                   onclick={() => {
@@ -2713,32 +2883,59 @@
 
           {:else}
           <div class="space-y-5">
+            <!-- Language Selector -->
+            <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
+              <div>
+                <h3 class="text-sm font-bold">🌐 {tr(lang, 'Язык интерфейса', 'Interface Language')}</h3>
+                <p class="text-xs text-zinc-400 mt-0.5">
+                  {tr(lang, 'По умолчанию используется язык вашей операционной системы.', 'Defaults to your operating system language.')}
+                </p>
+              </div>
+              <div class="grid grid-cols-3 gap-2 text-xs">
+                {#each [
+                  ['auto', tr(lang, 'Авто (система)', 'Auto (System)'), lang === 'ru' ? 'Определён: Русский' : 'Detected: English'],
+                  ['ru', 'Русский', 'Russian'],
+                  ['en', 'English', 'Английский']
+                ] as [val, title, sub]}
+                  <button
+                    onclick={() => saveAppSettings(undefined, val as LanguagePref)}
+                    class="p-3 rounded-xl border text-left transition cursor-pointer {language === val
+                      ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600'}"
+                  >
+                    <div class="font-bold">{title}</div>
+                    <div class="text-[10px] text-zinc-400 mt-0.5">{sub}</div>
+                  </button>
+                {/each}
+              </div>
+            </div>
+
             <div class="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
-                <div class="text-zinc-400">Папка данных (логи, настройки, история БД и трассы):</div>
+                <div class="text-zinc-400">{tr(lang, 'Папка данных (логи, настройки, история БД и трассы):', 'Data directory (logs, settings, history DB & tracks):')}</div>
                 <div class="font-mono text-amber-300 mt-0.5">{dataDirPath}</div>
               </div>
               <button
                 onclick={() => invoke('open_data_dir')}
                 class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold cursor-pointer"
               >
-                📂 Открыть папку
+                📂 {tr(lang, 'Открыть папку', 'Open folder')}
               </button>
             </div>
 
           <!-- Speed Unit Switcher -->
           <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
             <div>
-              <h3 class="text-sm font-bold">Единицы измерения спидометра и отсечек</h3>
+              <h3 class="text-sm font-bold">{tr(lang, 'Единицы измерения спидометра и отсечек', 'Speed & Split Units')}</h3>
               <p class="text-xs text-zinc-400 mt-0.5">
-                Влияет на спидометр в HUD, максимальную скорость, таблицу отсечек и замер 0–60 MPH / 0–100 KM/H.
+                {tr(lang, 'Влияет на спидометр в HUD, максимальную скорость, таблицу отсечек и замер 0–60 MPH / 0–100 KM/H.', 'Applies to HUD speedometer, max speed, splits table, and 0–60 MPH / 0–100 KM/H timers.')}
               </p>
             </div>
             <div class="grid grid-cols-3 gap-2 text-xs">
               {#each [
-                ['auto', 'Авто', 'ATS → MPH, ETS2 → KM/H'],
-                ['kph', 'KM/H (км/ч)', 'Всегда километры в час'],
-                ['mph', 'MPH (ми/ч)', 'Всегда мили в час']
+                ['auto', tr(lang, 'Авто', 'Auto'), 'ATS → MPH, ETS2 → KM/H'],
+                ['kph', tr(lang, 'KM/H (км/ч)', 'KM/H'), tr(lang, 'Всегда километры в час', 'Always km/h')],
+                ['mph', tr(lang, 'MPH (ми/ч)', 'MPH'), tr(lang, 'Всегда мили в час', 'Always mph')]
               ] as [val, title, sub]}
                 <button
                   onclick={() => saveAppSettings(val as 'auto' | 'kph' | 'mph')}
@@ -2755,7 +2952,7 @@
 
           <!-- Saved VPS Server & Profile -->
           <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3 text-xs">
-            <h3 class="text-sm font-bold">Сохранённый сервер VPS и профиль</h3>
+            <h3 class="text-sm font-bold">{tr(lang, 'Сохранённый сервер VPS и профиль', 'Saved VPS Server & Profile')}</h3>
             <label class="block space-y-1">
               <span class="text-zinc-400">Адрес сервера по умолчанию (WebSocket URL)</span>
               <input
@@ -2766,8 +2963,17 @@
             </label>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
               <label class="space-y-1">
-                <span class="text-zinc-400">Имя гонщика</span>
-                <input bind:value={driverName} class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800" />
+                <span class="text-zinc-400">{tr(lang, 'Имя гонщика', 'Driver Name')}</span>
+                <div class="flex gap-1">
+                  <input bind:value={driverName} class="flex-1 min-w-0 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800" />
+                  <button
+                    onclick={fetchSteamNickname}
+                    title={tr(lang, 'Подтянуть ник из Steam', 'Fetch from Steam')}
+                    class="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-sky-500 hover:text-zinc-950 text-sky-300 font-bold cursor-pointer shrink-0"
+                  >
+                    🎮
+                  </button>
+                </div>
               </label>
               <label class="space-y-1">
                 <span class="text-zinc-400">Авто / ТС</span>
@@ -2790,7 +2996,7 @@
 
           <!-- Audio, Hotkeys & Discord Webhook -->
           <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3.5 text-xs">
-            <h3 class="text-sm font-bold">Звуки, горячие клавиши и Discord</h3>
+            <h3 class="text-sm font-bold">{tr(lang, 'Звуки, горячие клавиши и Discord', 'Audio, Hotkeys & Discord')}</h3>
 
             <label class="flex items-center justify-between cursor-pointer">
               <div>
@@ -2930,7 +3136,7 @@
           <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3 text-xs">
             <div class="flex items-center justify-between">
               <div>
-                <h3 class="text-sm font-bold">Автообновления (GitHub Releases)</h3>
+                <h3 class="text-sm font-bold">{tr(lang, 'Автообновления (GitHub Releases)', 'Auto-Updates (GitHub Releases)')}</h3>
                 <p class="text-[11px] text-zinc-400 mt-0.5">
                   Текущая версия: <code class="text-amber-300">v{updateInfo?.current_version ?? '0.1.0'}</code>
                 </p>
@@ -2996,7 +3202,7 @@
         <div class="space-y-3">
           <div class="flex items-center justify-between">
             <div>
-              <h2 class="text-lg font-black">Журнал событий (draggy.log)</h2>
+              <h2 class="text-lg font-black">{tr(lang, 'Журнал событий (draggy.log)', 'Event Log (draggy.log)')}</h2>
               <p class="text-xs text-zinc-400">Все события и ошибки сохраняются в <code class="text-amber-300">draggy.log</code></p>
             </div>
             <div class="flex gap-2 text-xs">

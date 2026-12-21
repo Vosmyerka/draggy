@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use draggy_core::{
-    ClientMsg, GameId, GameKind, Gate2D, GateKind, RaceMode, Regulations, StartType, StartZone,
-    TrackConfig, TrackRecorder,
+    ClientMsg, DriverRole, GameId, GameKind, Gate2D, GateKind, RaceMode, Regulations, StartType,
+    StartZone, TrackConfig, TrackRecorder,
 };
 use draggy_server::db::{Database, RaceHistoryRecord};
 use draggy_server::{ServerConfig, start_server};
@@ -21,8 +21,8 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 use crate::plugin_installer::GameInstallStatus;
 use crate::state::{
-    AppSettings, ClientRuntime, HudSnapshot, HudWidgetLayout, TelemetrySourceChoice,
-    connect_ws_room, make_demo_track, spawn_telemetry_thread,
+    AppSettings, ClientRuntime, HudSnapshot, HudWidgetLayout, ObsOverlayLayout,
+    TelemetrySourceChoice, connect_ws_room, make_demo_track, spawn_telemetry_thread,
 };
 
 fn load_app_settings() -> AppSettings {
@@ -47,6 +47,27 @@ fn load_widgets_layout() -> Option<HudWidgetLayout> {
 fn persist_widgets_layout(layout: &HudWidgetLayout) {
     if let Ok(json) = serde_json::to_string_pretty(layout) {
         let _ = std::fs::write(paths::widgets_layout_path(), json);
+    }
+}
+
+fn load_obs_layout() -> ObsOverlayLayout {
+    std::fs::read_to_string(paths::obs_layout_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn persist_obs_layout(layout: &ObsOverlayLayout) {
+    if let Ok(json) = serde_json::to_string_pretty(layout) {
+        let _ = std::fs::write(paths::obs_layout_path(), json);
+    }
+}
+
+fn parse_driver_role(raw: Option<&str>) -> DriverRole {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("spectator") => DriverRole::Spectator,
+        Some("judge") => DriverRole::Judge,
+        _ => DriverRole::Racer,
     }
 }
 
@@ -136,6 +157,11 @@ async fn install_update(
 #[tauri::command]
 fn get_settings() -> AppSettings {
     load_app_settings()
+}
+
+#[tauri::command]
+fn get_steam_nickname() -> Option<String> {
+    plugin_installer::detect_steam_nickname()
 }
 
 fn parse_key_code(token: &str) -> Option<Code> {
@@ -297,6 +323,7 @@ fn save_settings(
     );
     let mut rt = state.0.lock().unwrap();
     rt.hud.speed_unit = settings.speed_unit.clone();
+    rt.hud.language = settings.language.clone();
     rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
     rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
     rt.hud.auto_hide_hud = settings.auto_hide_hud;
@@ -345,6 +372,25 @@ fn save_widget_layout(state: State<'_, AppStateWrapper>, layout: HudWidgetLayout
     let mut rt = state.0.lock().unwrap();
     rt.hud.widget_layout = layout;
     rt.push_hud();
+}
+
+#[tauri::command]
+fn save_obs_layout(state: State<'_, AppStateWrapper>, layout: ObsOverlayLayout) {
+    persist_obs_layout(&layout);
+    let mut rt = state.0.lock().unwrap();
+    rt.hud.obs_layout = layout;
+    rt.push_hud();
+}
+
+#[tauri::command]
+fn reset_obs_layout(state: State<'_, AppStateWrapper>) -> ObsOverlayLayout {
+    let layout = ObsOverlayLayout::default();
+    persist_obs_layout(&layout);
+    let mut rt = state.0.lock().unwrap();
+    rt.hud.obs_layout = layout.clone();
+    rt.log("INFO", "Раскладка OBS-оверлея сброшена по умолчанию");
+    rt.push_hud();
+    layout
 }
 
 #[tauri::command]
@@ -437,6 +483,7 @@ async fn start_p2p_room(
     driver_name: String,
     truck_label: String,
     password: Option<String>,
+    role: Option<String>,
 ) -> Result<String, String> {
     let code = if room_code.trim().is_empty() {
         "DRAG01".to_string()
@@ -511,6 +558,7 @@ async fn start_p2p_room(
         settings.driver_name,
         settings.truck_label,
         password,
+        parse_driver_role(role.as_deref()),
     )
     .await?;
 
@@ -525,6 +573,7 @@ async fn join_p2p_room(
     driver_name: String,
     truck_label: String,
     password: Option<String>,
+    role: Option<String>,
 ) -> Result<String, String> {
     let mut settings = load_app_settings();
     if !driver_name.trim().is_empty() {
@@ -567,6 +616,7 @@ async fn join_p2p_room(
         settings.driver_name,
         settings.truck_label,
         password,
+        parse_driver_role(role.as_deref()),
     )
     .await
     .map_err(|e| {
@@ -585,6 +635,7 @@ async fn connect_room(
     driver_name: String,
     truck_label: String,
     password: Option<String>,
+    role: Option<String>,
 ) -> Result<(), String> {
     // Auto-persist VPS URL, driver profile, and room code so user never has to re-enter on restart
     let mut settings = load_app_settings();
@@ -620,6 +671,7 @@ async fn connect_room(
         driver_name,
         truck_label,
         password,
+        parse_driver_role(role.as_deref()),
     )
     .await;
     if let Err(ref e) = res {
@@ -831,16 +883,39 @@ async fn clear_invalid_history() -> Result<usize, String> {
 fn set_spectator_mode(state: State<'_, AppStateWrapper>, spectator: bool) {
     let mut rt = state.0.lock().unwrap();
     rt.hud.spectator_mode = spectator;
+    rt.hud.my_role = if spectator { "spectator" } else { "racer" }.into();
     rt.log(
         "INFO",
         if spectator {
-            "Включён режим судьи / наблюдателя (не участвует в заезде)"
+            "Включён режим наблюдателя (не участвует в заезде)"
         } else {
-            "Режим судьи отключён (участвует как гонщик)"
+            "Роль изменена на «Гонщик»"
         },
     );
     rt.send_ws(ClientMsg::SetSpectator { spectator });
     rt.push_hud();
+}
+
+#[tauri::command]
+fn host_set_driver_role(
+    state: State<'_, AppStateWrapper>,
+    target_driver_id: String,
+    role: String,
+) -> Result<(), String> {
+    let parsed = parse_driver_role(Some(&role));
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_host {
+        return Err("Только админ комнаты может менять роли участников".into());
+    }
+    rt.log(
+        "INFO",
+        format!("Админ назначил роль {} участнику {}", parsed.as_str(), target_driver_id),
+    );
+    rt.send_ws(ClientMsg::HostSetRole {
+        target_driver_id,
+        role: parsed,
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -991,8 +1066,8 @@ fn do_reset_race(runtime: &Arc<Mutex<ClientRuntime>>) -> Result<(), String> {
         return Ok(());
     }
     if rt.ws_out_tx.is_some() {
-        if !rt.hud.is_host {
-            return Err("Только админ комнаты может сбросить заезд для всех".into());
+        if !rt.hud.is_host && !rt.hud.is_judge {
+            return Err("Только админ или судья комнаты может сбросить заезд для всех".into());
         }
         rt.log("INFO", "Отправлен общий сброс заезда всем участникам комнаты");
         rt.send_ws(ClientMsg::HostResetRace);
@@ -1090,8 +1165,8 @@ fn do_start_countdown(runtime: &Arc<Mutex<ClientRuntime>>, delay_ms: u32) -> Res
         return Ok(());
     }
     if rt.ws_out_tx.is_some() {
-        if !rt.hud.is_host {
-            return Err("Только админ комнаты может запускать светофор".into());
+        if !rt.hud.is_host && !rt.hud.is_judge {
+            return Err("Только админ или судья комнаты может запускать светофор".into());
         }
         rt.log("INFO", format!("Админ запустил светофор для всех ({} мс)", delay_ms));
         rt.send_ws(ClientMsg::HostStartCountdown { delay_ms });
@@ -1385,11 +1460,20 @@ pub fn run() {
     // Ensure Documents\DRAGGY exists and copy any legacy files from next to .exe on first run
     paths::migrate_legacy_files_if_needed();
     let runtime = Arc::new(Mutex::new(ClientRuntime::new()));
-    // Load saved user settings on startup
+    // Load saved user settings on startup (and auto-fill Steam nickname if still default)
     {
-        let settings = load_app_settings();
+        let mut settings = load_app_settings();
+        if settings.driver_name.trim().is_empty() || settings.driver_name.trim() == "Racer" {
+            if let Some(steam_nick) = plugin_installer::detect_steam_nickname() {
+                settings.driver_name = steam_nick;
+                persist_app_settings(&settings);
+            }
+        }
+        let obs_layout = load_obs_layout();
         let mut rt = runtime.lock().unwrap();
         rt.hud.speed_unit = settings.speed_unit;
+        rt.hud.language = settings.language;
+        rt.hud.obs_layout = obs_layout;
         rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
         rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
         rt.hud.auto_hide_hud = settings.auto_hide_hud;
@@ -1529,11 +1613,14 @@ pub fn run() {
             open_data_dir,
             get_settings,
             save_settings,
+            get_steam_nickname,
             check_for_updates,
             install_update,
             set_driver_name,
             save_widget_layout,
             reset_widget_layout,
+            save_obs_layout,
+            reset_obs_layout,
             start_local_server,
             stop_local_server,
             start_p2p_room,
@@ -1542,6 +1629,7 @@ pub fn run() {
             disconnect_room,
             set_ready,
             set_spectator_mode,
+            host_set_driver_role,
             transfer_admin,
             kick_driver,
             delete_saved_track,

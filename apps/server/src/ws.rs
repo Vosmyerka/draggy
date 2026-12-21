@@ -4,7 +4,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::IntoResponse;
-use draggy_core::{ClientMsg, DriverStatus, RoomPhase, ServerMsg, ViolationKind};
+use draggy_core::{ClientMsg, DriverRole, DriverStatus, RoomPhase, ServerMsg, ViolationKind};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -82,7 +82,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         });
                     }
 
-                    ClientMsg::JoinRoom { room_code, driver_name, truck_label, password } => {
+                    ClientMsg::JoinRoom { room_code, driver_name, truck_label, password, role } => {
                         let clean_pw = password
                             .map(|p| p.trim().to_string())
                             .filter(|p| !p.is_empty());
@@ -112,10 +112,16 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
 
                             let mut r = room.write().await;
                             is_host = r.host_id == driver_id;
-                            r.drivers.insert(
-                                driver_id.clone(),
-                                DriverLiveState::new(driver_id.clone(), driver_name, truck_label),
-                            );
+                            // Only room creator/admin can join directly as Judge; regular users clamp Judge -> Spectator
+                            let effective_role = if !is_host && role == DriverRole::Judge {
+                                DriverRole::Spectator
+                            } else {
+                                role
+                            };
+                            let mut live = DriverLiveState::new(driver_id.clone(), driver_name, truck_label);
+                            live.role = effective_role;
+                            live.spectator = effective_role.is_non_racer();
+                            r.drivers.insert(driver_id.clone(), live);
                             r.direct_senders.insert(driver_id.clone(), direct_tx.clone());
                             room_rx = Some(r.tx.subscribe());
                             send_direct(&direct_tx, &ServerMsg::Welcome {
@@ -124,6 +130,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             });
                             let snapshot = r.room_state_msg();
                             r.broadcast(&snapshot);
+                            r.broadcast_standings();
                         }
                         current_room = Some(room);
                     }
@@ -132,8 +139,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         if let Some(room) = &current_room {
                             let mut r = room.write().await;
                             if let Some(d) = r.drivers.get_mut(&driver_id) {
-                                d.ready = ready;
-                                d.status = if ready { DriverStatus::Ready } else { DriverStatus::Lobby };
+                                if !d.role.is_non_racer() {
+                                    d.ready = ready;
+                                    d.status = if ready { DriverStatus::Ready } else { DriverStatus::Lobby };
+                                }
                             }
                             let snapshot = r.room_state_msg();
                             r.broadcast(&snapshot);
@@ -144,8 +153,43 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         if let Some(room) = &current_room {
                             let mut r = room.write().await;
                             if let Some(d) = r.drivers.get_mut(&driver_id) {
-                                d.spectator = spectator;
-                                if spectator {
+                                // Regular users toggle between Racer and Spectator (cannot self-promote to Judge)
+                                let next_role = if spectator {
+                                    if d.role == DriverRole::Judge {
+                                        DriverRole::Judge
+                                    } else {
+                                        DriverRole::Spectator
+                                    }
+                                } else {
+                                    DriverRole::Racer
+                                };
+                                d.role = next_role;
+                                d.spectator = next_role.is_non_racer();
+                                if d.spectator {
+                                    d.ready = false;
+                                    d.status = DriverStatus::Lobby;
+                                }
+                            }
+                            let snapshot = r.room_state_msg();
+                            r.broadcast(&snapshot);
+                            r.broadcast_standings();
+                        }
+                    }
+
+                    ClientMsg::HostSetRole { target_driver_id, role } => {
+                        if let Some(room) = &current_room {
+                            let mut r = room.write().await;
+                            if r.host_id != driver_id {
+                                send_direct(&direct_tx, &ServerMsg::Error {
+                                    message: "Только админ комнаты может менять роли участников".into(),
+                                });
+                                continue;
+                            }
+                            if let Some(d) = r.drivers.get_mut(&target_driver_id) {
+                                d.role = role;
+                                d.spectator = role.is_non_racer();
+                                if d.spectator {
+                                    d.ready = false;
                                     d.status = DriverStatus::Lobby;
                                 }
                             }
@@ -226,9 +270,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         if let Some(room) = &current_room {
                             let delay = delay_ms.clamp(1_000, 15_000);
                             let mut r = room.write().await;
-                            if r.host_id != driver_id {
+                            if r.host_id != driver_id && !r.is_effective_judge(&driver_id) {
                                 send_direct(&direct_tx, &ServerMsg::Error {
-                                    message: "only room host can start countdown".into(),
+                                    message: "only room admin or judge can start countdown".into(),
                                 });
                                 continue;
                             }
@@ -265,9 +309,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     ClientMsg::HostResetRace => {
                         if let Some(room) = &current_room {
                             let mut r = room.write().await;
-                            if r.host_id != driver_id {
+                            if r.host_id != driver_id && !r.is_effective_judge(&driver_id) {
                                 send_direct(&direct_tx, &ServerMsg::Error {
-                                    message: "только админ комнаты может сбросить заезд".into(),
+                                    message: "только админ или судья комнаты может сбросить заезд".into(),
                                 });
                                 continue;
                             }

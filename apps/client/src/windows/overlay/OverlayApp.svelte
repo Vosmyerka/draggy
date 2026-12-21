@@ -8,6 +8,7 @@
     type HudSnapshot,
     type HudWidgetLayout,
   } from '../../lib/types';
+  import { resolveLang, tr } from '../../lib/i18n';
   import {
     playFalseStart,
     playFinish,
@@ -22,12 +23,18 @@
   type WidgetKey = keyof HudWidgetLayout;
 
   let hud = $state<HudSnapshot | null>(null);
+  let lang = $derived(resolveLang(hud?.language));
   let spd = $derived(formatSpeed(hud?.speed_kph, hud?.game, hud?.speed_unit));
   let opponents = $derived(
     (hud?.standings ?? []).filter((s) => s.driver_id !== hud?.my_driver_id),
   );
   let hiddenByFocus = $derived(
-    Boolean(hud?.auto_hide_hud && !hud?.game_window_focused && !hud?.overlay_edit_mode),
+    Boolean(
+      hud?.auto_hide_hud &&
+        !hud?.game_window_focused &&
+        !hud?.overlay_edit_mode &&
+        !hud?.spectator_mode,
+    ),
   );
   let hudScale = $derived(hud?.hud_scale ?? 1.0);
   let hudOpacity = $derived(hud?.hud_opacity ?? 0.9);
@@ -40,6 +47,7 @@
     minimap: { x: 810, y: 540, visible: true },
     standings: { x: 24, y: 24, visible: true },
     lights: { x: 520, y: 32, visible: true },
+    speed_board: { x: 24, y: 280, visible: false },
   });
 
   let dragging = $state<{
@@ -85,6 +93,9 @@
           minimap: { ...snap.widget_layout.minimap },
           standings: { ...snap.widget_layout.standings },
           lights: { ...snap.widget_layout.lights },
+          speed_board: snap.widget_layout.speed_board
+            ? { ...snap.widget_layout.speed_board }
+            : { x: 24, y: 280, visible: false },
         };
       }
     };
@@ -169,19 +180,19 @@
     <div
       class="fixed top-3 left-1/2 -translate-x-1/2 z-50 pointer-events-auto flex items-center gap-2 px-4 py-2 rounded-full bg-zinc-950/95 border border-amber-500/80 shadow-2xl text-xs"
     >
-      <span class="text-amber-400 font-bold">✥ Режим расстановки HUD</span>
-      <span class="text-zinc-400 hidden sm:inline">Перетаскивайте каждый виджет отдельно</span>
+      <span class="text-amber-400 font-bold">✥ {tr(lang, 'Режим расстановки HUD', 'HUD Layout Mode')}</span>
+      <span class="text-zinc-400 hidden sm:inline">{tr(lang, 'Перетаскивайте каждый виджет отдельно', 'Drag each widget individually')}</span>
       <button
         onclick={resetLayout}
         class="px-2.5 py-1 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
       >
-        Сбросить
+        {tr(lang, 'Сбросить', 'Reset')}
       </button>
       <button
         onclick={finishEdit}
         class="px-3 py-1 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold cursor-pointer"
       >
-        Готово (F9)
+        {tr(lang, 'Готово (F9)', 'Done (F9)')}
       </button>
     </div>
   {/if}
@@ -197,13 +208,13 @@
     >
       {#if hud?.overlay_edit_mode}
         <div class="w-full flex items-center justify-between gap-2 px-1 text-[10px] font-bold text-amber-300">
-          <span>✥ Светофор</span>
+          <span>✥ {tr(lang, 'Светофор', 'Start Lights')}</span>
           <button
             onpointerdown={(e) => e.stopPropagation()}
             onclick={() => toggleWidgetVisible('lights')}
             class="px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 hover:text-white cursor-pointer"
           >
-            {layout.lights.visible ? 'Скрыть' : 'Показать'}
+            {layout.lights.visible ? tr(lang, 'Скрыть', 'Hide') : tr(lang, 'Показать', 'Show')}
           </button>
         </div>
       {/if}
@@ -248,7 +259,7 @@
 
       {#if hud?.false_start}
         <div class="px-3 py-1 rounded-lg bg-red-600/95 text-white font-black text-xs tracking-wider shadow-lg">
-          ФАЛЬСТАРТ!
+          {tr(lang, 'ФАЛЬСТАРТ!', 'FALSE START!')}
         </div>
       {/if}
     </div>
@@ -271,7 +282,7 @@
             onclick={() => toggleWidgetVisible('standings')}
             class="px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 hover:text-white cursor-pointer"
           >
-            {layout.standings.visible ? 'Скрыть' : 'Показать'}
+            {layout.standings.visible ? tr(lang, 'Скрыть', 'Hide') : tr(lang, 'Показать', 'Show')}
           </button>
         </div>
       {/if}
@@ -301,7 +312,7 @@
               </div>
             {/each}
           {:else}
-            <div class="text-[11px] text-zinc-500 py-1 text-center">Таблица позиций (мультиплеер)</div>
+            <div class="text-[11px] text-zinc-500 py-1 text-center">{tr(lang, 'Таблица позиций (мультиплеер)', 'Live Standings (multiplayer)')}</div>
           {/if}
         </div>
       </div>
@@ -319,13 +330,13 @@
     >
       {#if hud?.overlay_edit_mode}
         <div class="flex items-center justify-between px-1 pb-1 text-[10px] font-bold text-amber-300">
-          <span>✥ Мини-карта</span>
+          <span>✥ {tr(lang, 'Мини-карта', 'Mini-Map')}</span>
           <button
             onpointerdown={(e) => e.stopPropagation()}
             onclick={() => toggleWidgetVisible('minimap')}
             class="px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 hover:text-white cursor-pointer"
           >
-            {layout.minimap.visible ? 'Скрыть' : 'Показать'}
+            {layout.minimap.visible ? tr(lang, 'Скрыть', 'Hide') : tr(lang, 'Показать', 'Show')}
           </button>
         </div>
       {/if}
@@ -359,13 +370,13 @@
     >
       {#if hud?.overlay_edit_mode}
         <div class="flex items-center justify-between px-1.5 pb-1 text-[10px] font-bold text-amber-300">
-          <span>✥ Спидометр и таймер</span>
+          <span>✥ {tr(lang, 'Спидометр и таймер', 'Speedometer & Timer')}</span>
           <button
             onpointerdown={(e) => e.stopPropagation()}
             onclick={() => toggleWidgetVisible('speedometer')}
             class="px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 hover:text-white cursor-pointer"
           >
-            {layout.speedometer.visible ? 'Скрыть' : 'Показать'}
+            {layout.speedometer.visible ? tr(lang, 'Скрыть', 'Hide') : tr(lang, 'Показать', 'Show')}
           </button>
         </div>
       {/if}
@@ -382,7 +393,7 @@
             <div class="text-xl font-black leading-none text-emerald-400">
               {formatMs(hud?.elapsed_ms ?? 0)}
             </div>
-            <div class="text-[10px] text-zinc-400 uppercase">{formatRaceState(hud?.race_state)}</div>
+            <div class="text-[10px] text-zinc-400 uppercase">{formatRaceState(hud?.race_state, lang)}</div>
           </div>
         </div>
 
@@ -407,9 +418,9 @@
         {#if hud?.track_mode === 'free_dragy' && (hud.free_dragy_dist_m ?? 0) > 0}
           <div class="mb-2 space-y-1">
             <div class="flex justify-between text-[10px] text-zinc-400 font-mono">
-              <span>ДИСТАНЦИЯ</span>
+              <span>{tr(lang, 'ДИСТАНЦИЯ', 'DISTANCE')}</span>
               <span class="text-amber-300 font-bold">
-                {Math.min(Math.round(hud.free_dragy_dist_m ?? 0), Math.round(hud.free_dragy_target_m ?? 402))} / {Math.round(hud.free_dragy_target_m ?? 402)} м
+                {Math.min(Math.round(hud.free_dragy_dist_m ?? 0), Math.round(hud.free_dragy_target_m ?? 402))} / {Math.round(hud.free_dragy_target_m ?? 402)} {tr(lang, 'м', 'm')}
               </span>
             </div>
             <div class="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden">
@@ -482,6 +493,69 @@
             {/if}
           </div>
         {/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- WIDGET 5: Live Speed Leaderboard (for Streamers & Spectators) -->
+  {#if (hud?.overlay_edit_mode) || (layout.speed_board.visible && hud && hud.standings.length > 0)}
+    <div
+      style="left: {layout.speed_board.x}px; top: {layout.speed_board.y}px; transform: scale({hudScale}); transform-origin: top left; opacity: {hudOpacity};"
+      class="absolute w-72 {hud?.overlay_edit_mode
+        ? 'pointer-events-auto cursor-move rounded-xl p-1 border-2 border-dashed border-sky-400/80 bg-zinc-950/40'
+        : ''} {!layout.speed_board.visible && hud?.overlay_edit_mode ? 'opacity-40' : ''}"
+      onpointerdown={(e) => startDrag('speed_board', e)}
+    >
+      {#if hud?.overlay_edit_mode}
+        <div class="flex items-center justify-between px-1.5 pb-1 text-[10px] font-bold text-sky-300">
+          <span>✥ ⚡ {tr(lang, 'Скорость участников', 'Live Speed Board')}</span>
+          <button
+            onpointerdown={(e) => e.stopPropagation()}
+            onclick={() => toggleWidgetVisible('speed_board')}
+            class="px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-300 hover:text-white cursor-pointer"
+          >
+            {layout.speed_board.visible ? tr(lang, 'Скрыть', 'Hide') : tr(lang, 'Показать', 'Show')}
+          </button>
+        </div>
+      {/if}
+
+      <div class="rounded-xl bg-zinc-950/85 border border-zinc-800/90 backdrop-blur-sm p-2.5 shadow-xl">
+        <div class="flex items-center justify-between text-[10px] font-bold tracking-wider text-sky-400 uppercase pb-1.5 mb-1.5 border-b border-zinc-800">
+          <span>⚡ {tr(lang, 'СКОРОСТЬ УЧАСТНИКОВ', 'LIVE SPEED BOARD')}</span>
+          <span>{spd.unit}</span>
+        </div>
+        <div class="space-y-1.5 text-xs tabular-nums">
+          {#if hud && hud.standings.length > 0}
+            {#each hud.standings.slice(0, 10) as row}
+              {@const rSpd = formatSpeed(row.speed_kph, hud.game, hud.speed_unit)}
+              {@const maxRef = rSpd.isMph ? 130 : 210}
+              {@const pct = Math.min(100, Math.max(0, (rSpd.value / maxRef) * 100))}
+              <div class="px-1.5 py-1 rounded bg-zinc-900/70">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="w-4 font-black {row.position === 1 ? 'text-amber-400' : 'text-zinc-400'}">
+                      P{row.position}
+                    </span>
+                    <span class="truncate font-semibold text-zinc-100">{row.name}</span>
+                  </div>
+                  <span class="font-mono font-black text-sky-300 shrink-0">
+                    {Math.round(rSpd.value)} <span class="text-[9px] text-zinc-400">{rSpd.unit}</span>
+                  </span>
+                </div>
+                <div class="mt-1 h-1 w-full bg-zinc-800 rounded-full overflow-hidden">
+                  <div
+                    class="h-full bg-gradient-to-r from-sky-400 via-emerald-400 to-amber-400 transition-all duration-100"
+                    style="width: {pct.toFixed(1)}%"
+                  ></div>
+                </div>
+              </div>
+            {/each}
+          {:else}
+            <div class="text-[11px] text-zinc-500 py-1 text-center">
+              {tr(lang, 'Таблица скоростей участников (мультиплеер)', 'Live participant speeds (multiplayer)')}
+            </div>
+          {/if}
+        </div>
       </div>
     </div>
   {/if}
