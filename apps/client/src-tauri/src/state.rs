@@ -786,7 +786,11 @@ impl ClientRuntime {
     }
 
     pub fn push_hud(&mut self) {
-        let snapshot = self.hud.clone();
+        let mut snapshot = self.hud.clone();
+        // Strip heavy breadcrumb trails from 30 Hz live HUD IPC payloads (trails are only needed in History DB)
+        for fin in &mut snapshot.final_results {
+            fin.trail.clear();
+        }
         self.hud_channels.retain(|ch| ch.send(snapshot.clone()).is_ok());
     }
 }
