@@ -529,7 +529,7 @@ impl ClientRuntime {
             Some(last) => {
                 let dx = snap.pos_x - last.x;
                 let dz = snap.pos_z - last.z;
-                dx * dx + dz * dz >= 16.0 // every >= 4 meters
+                dx * dx + dz * dz >= 16.0 || (snap.gear > 0 && snap.gear != last.gear)
             }
         };
         if should_push {
@@ -537,6 +537,7 @@ impl ClientRuntime {
                 x: snap.pos_x,
                 z: snap.pos_z,
                 speed_kph: snap.speed_kph().max(0.0),
+                gear: snap.gear,
             });
         }
     }
@@ -1103,6 +1104,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     x: snap.pos_x,
                                                     z: snap.pos_z,
                                                     speed_kph: snap.speed_kph().max(0.0),
+                                                    gear: snap.gear,
                                                 });
                                                 if !valid {
                                                     let reasons = if rt.local_invalid_reasons.is_empty() {
@@ -1191,6 +1193,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             pos_x: snap.pos_x,
                                             pos_z: snap.pos_z,
                                             heading_rad: snap.heading_rad,
+                                            gear: snap.gear,
                                         });
                                     }
                                 }
@@ -1286,6 +1289,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     x: snap.pos_x,
                                                     z: snap.pos_z,
                                                     speed_kph: snap.speed_kph().max(0.0),
+                                                    gear: snap.gear,
                                                 });
                                                 if !valid {
                                                     let reasons = if rt.local_invalid_reasons.is_empty() {
@@ -1372,6 +1376,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                             pos_x: snap.pos_x,
                                             pos_z: snap.pos_z,
                                             heading_rad: snap.heading_rad,
+                                            gear: snap.gear,
                                         });
                                     }
                                 }
@@ -1437,6 +1442,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     x: snap.pos_x,
                                                     z: snap.pos_z,
                                                     speed_kph: snap.speed_kph().max(0.0),
+                                                    gear: snap.gear,
                                                 });
                                                 let entry = FinalEntry {
                                                     position: 1,
@@ -1523,6 +1529,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                     pos_x: snap.pos_x,
                                     pos_z: snap.pos_z,
                                     heading_rad: snap.heading_rad,
+                                    gear: snap.gear,
                                 });
                             }
                         }
@@ -1742,21 +1749,23 @@ pub async fn connect_ws_room(
                                                     .entry(e.driver_id.clone())
                                                     .or_default();
                                                 if buf.len() < 600 {
-                                                    let push_pt = match buf.last() {
-                                                        None => true,
-                                                        Some(last) => {
-                                                            let dx = e.pos_x - last.x;
-                                                            let dz = e.pos_z - last.z;
-                                                            dx * dx + dz * dz >= 9.0
+                                                        let push_pt = match buf.last() {
+                                                            None => true,
+                                                            Some(last) => {
+                                                                let dx = e.pos_x - last.x;
+                                                                let dz = e.pos_z - last.z;
+                                                                dx * dx + dz * dz >= 9.0
+                                                                    || (e.gear > 0 && e.gear != last.gear)
+                                                            }
+                                                        };
+                                                        if push_pt {
+                                                            buf.push(TrailPoint {
+                                                                x: e.pos_x,
+                                                                z: e.pos_z,
+                                                                speed_kph: e.speed_kph.max(0.0),
+                                                                gear: e.gear,
+                                                            });
                                                         }
-                                                    };
-                                                    if push_pt {
-                                                        buf.push(TrailPoint {
-                                                            x: e.pos_x,
-                                                            z: e.pos_z,
-                                                            speed_kph: e.speed_kph.max(0.0),
-                                                        });
-                                                    }
                                                 }
                                             }
                                         }

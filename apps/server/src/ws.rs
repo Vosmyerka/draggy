@@ -329,7 +329,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                     }
 
-                    ClientMsg::Progress { lap, gate_idx, dist_to_next_m, speed_kph, pos_x, pos_z, heading_rad } => {
+                    ClientMsg::Progress { lap, gate_idx, dist_to_next_m, speed_kph, pos_x, pos_z, heading_rad, gear } => {
                         if let Some(room) = &current_room {
                             let mut r = room.write().await;
                             if let Some(d) = r.drivers.get_mut(&driver_id) {
@@ -337,6 +337,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 d.pos_z = pos_z;
                                 d.heading_rad = heading_rad;
                                 d.speed_kph = speed_kph;
+                                d.gear = gear;
                                 if d.status == DriverStatus::Running || d.status == DriverStatus::Ready {
                                     d.status = DriverStatus::Running;
                                     d.lap = lap;
@@ -349,7 +350,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                             Some(last) => {
                                                 let dx = pos_x - last.x;
                                                 let dz = pos_z - last.z;
-                                                dx * dx + dz * dz >= 9.0
+                                                dx * dx + dz * dz >= 9.0 || (gear > 0 && gear != last.gear)
                                             }
                                         };
                                         if push_pt {
@@ -357,6 +358,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                                 x: pos_x,
                                                 z: pos_z,
                                                 speed_kph: speed_kph.max(0.0),
+                                                gear,
                                             });
                                         }
                                     }

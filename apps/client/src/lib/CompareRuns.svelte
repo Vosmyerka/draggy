@@ -25,51 +25,185 @@
   const unit = $derived(useMph ? 'MPH' : 'KM/H');
   const conv = (kph: number) => (useMph ? kph * 0.621371 : kph);
 
-  function buildSpeedDist(trail: TrailPoint[]): Array<{ dist: number; speed: number }> {
-    const out: Array<{ dist: number; speed: number }> = [];
+  interface SpeedDistPoint {
+    dist: number;
+    speed: number;
+    gear: number;
+  }
+
+  interface GearShiftMarker {
+    dist: number;
+    fromGear: number;
+    toGear: number;
+  }
+
+  function buildSpeedDist(trail: TrailPoint[]): SpeedDistPoint[] {
+    const out: SpeedDistPoint[] = [];
     let d = 0;
     for (let i = 0; i < trail.length; i++) {
       if (i > 0) {
         d += Math.hypot(trail[i].x - trail[i - 1].x, trail[i].z - trail[i - 1].z);
       }
-      out.push({ dist: d, speed: conv(trail[i].speed_kph) });
+      out.push({ dist: d, speed: conv(trail[i].speed_kph), gear: trail[i].gear ?? 0 });
     }
     return out;
   }
 
+  function extractGearShifts(pts: SpeedDistPoint[]): GearShiftMarker[] {
+    const shifts: GearShiftMarker[] = [];
+    let prevGear = 0;
+    let lastShiftDist = -1e9;
+    for (const p of pts) {
+      if (p.gear <= 0) continue;
+      if (prevGear === 0) {
+        prevGear = p.gear;
+        continue;
+      }
+      if (p.gear !== prevGear && p.dist - lastShiftDist >= 4) {
+        shifts.push({ dist: p.dist, fromGear: prevGear, toGear: p.gear });
+        lastShiftDist = p.dist;
+        prevGear = p.gear;
+      }
+    }
+    return shifts;
+  }
+
+  function sampleAtDist(pts: SpeedDistPoint[], dist: number): SpeedDistPoint | null {
+    if (pts.length === 0) return null;
+    if (dist <= pts[0].dist) return pts[0];
+    if (dist >= pts[pts.length - 1].dist) return pts[pts.length - 1];
+    // Binary search
+    let lo = 0;
+    let hi = pts.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].dist <= dist) lo = mid;
+      else hi = mid;
+    }
+    const p0 = pts[lo];
+    const p1 = pts[hi];
+    const span = Math.max(1e-6, p1.dist - p0.dist);
+    const t = (dist - p0.dist) / span;
+    return {
+      dist,
+      speed: p0.speed + (p1.speed - p0.speed) * t,
+      gear: t < 0.5 ? p0.gear : p1.gear,
+    };
+  }
+
   const sdA = $derived(buildSpeedDist(runA.entry.trail ?? []));
   const sdB = $derived(buildSpeedDist(runB.entry.trail ?? []));
+  const shiftsA = $derived(extractGearShifts(sdA));
+  const shiftsB = $derived(extractGearShifts(sdB));
 
   const maxDist = $derived(
     Math.max(
       sdA.length ? sdA[sdA.length - 1].dist : 100,
       sdB.length ? sdB[sdB.length - 1].dist : 100,
-      50
-    )
+      50,
+    ),
   );
   const maxSpeed = $derived(
     Math.max(
       ...sdA.map((p) => p.speed),
       ...sdB.map((p) => p.speed),
-      40
-    )
+      40,
+    ),
   );
 
-  // SVG Speed vs Distance chart dimensions
-  const CW = 560;
-  const CH = 190;
-  const CPAD = 34;
+  // Interactive Zoom & Pan state (distance window [viewStart, viewEnd])
+  let zoom = $state(1);
+  let panStart = $state(0);
+  let showShiftsA = $state(true);
+  let showShiftsB = $state(true);
+  let hoverDist = $state<number | null>(null);
+  let panning = $state<{ startClientX: number; origPanStart: number } | null>(null);
+  let svgEl = $state<SVGSVGElement | null>(null);
 
-  function toChartPath(pts: Array<{ dist: number; speed: number }>): string {
+  // Reset zoom when runs change
+  $effect(() => {
+    void runA.id;
+    void runB.id;
+    zoom = 1;
+    panStart = 0;
+    hoverDist = null;
+  });
+
+  const viewSpan = $derived(maxDist / zoom);
+  const viewStart = $derived(Math.max(0, Math.min(maxDist - viewSpan, panStart)));
+  const viewEnd = $derived(viewStart + viewSpan);
+
+  // SVG Speed vs Distance chart dimensions
+  const CW = 600;
+  const CH = 225;
+  const CPAD_L = 38;
+  const CPAD_R = 14;
+  const CPAD_T = 22;
+  const CPAD_B = 34;
+  const PLOT_W = CW - CPAD_L - CPAD_R;
+  const PLOT_H = CH - CPAD_T - CPAD_B;
+
+  function distToX(d: number): number {
+    return CPAD_L + ((d - viewStart) / Math.max(1e-6, viewSpan)) * PLOT_W;
+  }
+
+  function speedToY(s: number): number {
+    return CPAD_T + PLOT_H - (s / Math.max(1e-6, maxSpeed)) * PLOT_H;
+  }
+
+  function toChartPath(pts: SpeedDistPoint[]): string {
     if (pts.length < 2) return '';
     return pts
-      .map((p, i) => {
-        const x = CPAD + (p.dist / maxDist) * (CW - CPAD - 14);
-        const y = CH - 24 - (p.speed / maxSpeed) * (CH - 40);
-        return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
+      .map((p, i) => `${i === 0 ? 'M' : 'L'}${distToX(p.dist).toFixed(1)},${speedToY(p.speed).toFixed(1)}`)
       .join(' ');
   }
+
+  function setZoomAt(nextZoom: number, anchorDist: number) {
+    const clamped = Math.max(1, Math.min(12, nextZoom));
+    const newSpan = maxDist / clamped;
+    const anchorFrac = (anchorDist - viewStart) / Math.max(1e-6, viewSpan);
+    const nextStart = anchorDist - anchorFrac * newSpan;
+    zoom = clamped;
+    panStart = Math.max(0, Math.min(maxDist - newSpan, nextStart));
+  }
+
+  function clientXToDist(clientX: number): number {
+    if (!svgEl) return viewStart + viewSpan * 0.5;
+    const rect = svgEl.getBoundingClientRect();
+    const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * CW;
+    const frac = Math.max(0, Math.min(1, (svgX - CPAD_L) / PLOT_W));
+    return viewStart + frac * viewSpan;
+  }
+
+  function onChartWheel(e: WheelEvent) {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.3 : 1 / 1.3;
+    const anchor = clientXToDist(e.clientX);
+    setZoomAt(zoom * factor, anchor);
+  }
+
+  function onChartPointerDown(e: PointerEvent) {
+    if (zoom <= 1.01) return;
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    panning = { startClientX: e.clientX, origPanStart: viewStart };
+  }
+
+  function onChartPointerMove(e: PointerEvent) {
+    if (panning && svgEl) {
+      const rect = svgEl.getBoundingClientRect();
+      const dxSvg = ((e.clientX - panning.startClientX) / Math.max(1, rect.width)) * CW;
+      const dxDist = (dxSvg / PLOT_W) * viewSpan;
+      panStart = Math.max(0, Math.min(maxDist - viewSpan, panning.origPanStart - dxDist));
+    }
+    hoverDist = clientXToDist(e.clientX);
+  }
+
+  function onChartPointerUp() {
+    panning = null;
+  }
+
+  const hoverA = $derived(hoverDist != null ? sampleAtDist(sdA, hoverDist) : null);
+  const hoverB = $derived(hoverDist != null ? sampleAtDist(sdB, hoverDist) : null);
 
   // Combined Map Bounds
   const mapBounds = $derived.by(() => {
@@ -197,31 +331,102 @@
     {/if}
   </div>
 
-  <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 items-center">
-    <!-- Speed vs Distance Chart -->
-    <div class="lg:col-span-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-      <div class="text-[10px] text-zinc-400 uppercase mb-1">
-        {tr(lang, `График: Скорость (${unit}) vs Дистанция (м)`, `Chart: Speed (${unit}) vs Distance (m)`)}
+  <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 items-start">
+    <!-- Speed vs Distance Chart with Zoom, Pan & Gear Shift Lines -->
+    <div class="lg:col-span-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="text-[10px] text-zinc-400 uppercase">
+          {tr(lang, `График: Скорость (${unit}) vs Дистанция (м)`, `Chart: Speed (${unit}) vs Distance (m)`)}
+        </div>
+        <div class="flex flex-wrap items-center gap-1 text-[10px]">
+          {#if shiftsA.length > 0}
+            <button
+              onclick={() => (showShiftsA = !showShiftsA)}
+              class="px-2 py-0.5 rounded border cursor-pointer font-semibold {showShiftsA
+                ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-500'}"
+              title={tr(lang, 'Показать переключения передач игрока A', 'Toggle Gear Shifts for A')}
+            >
+              ⚙ A ({shiftsA.length})
+            </button>
+          {/if}
+          {#if shiftsB.length > 0}
+            <button
+              onclick={() => (showShiftsB = !showShiftsB)}
+              class="px-2 py-0.5 rounded border cursor-pointer font-semibold {showShiftsB
+                ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-500'}"
+              title={tr(lang, 'Показать переключения передач игрока B', 'Toggle Gear Shifts for B')}
+            >
+              ⚙ B ({shiftsB.length})
+            </button>
+          {/if}
+          <button
+            onclick={() => setZoomAt(zoom / 1.5, viewStart + viewSpan * 0.5)}
+            disabled={zoom <= 1.01}
+            class="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-200 disabled:opacity-35 cursor-pointer font-bold"
+            title={tr(lang, 'Отдалить', 'Zoom out')}
+          >
+            −
+          </button>
+          <button
+            onclick={() => {
+              zoom = 1;
+              panStart = 0;
+            }}
+            class="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-300 cursor-pointer font-mono"
+            title={tr(lang, 'Сбросить масштаб', 'Reset zoom')}
+          >
+            {zoom.toFixed(1)}×
+          </button>
+          <button
+            onclick={() => setZoomAt(zoom * 1.5, viewStart + viewSpan * 0.5)}
+            disabled={zoom >= 11.9}
+            class="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-200 disabled:opacity-35 cursor-pointer font-bold"
+            title={tr(lang, 'Приблизить (или колёсиком мыши)', 'Zoom in (or scroll wheel)')}
+          >
+            +
+          </button>
+        </div>
       </div>
+
       {#if sdA.length < 2 && sdB.length < 2}
         <div class="h-44 flex items-center justify-center text-zinc-500">
           {tr(lang, 'Нет точек маршрута для построения графика', 'No trail points to plot chart')}
         </div>
       {:else}
-        <svg viewBox="0 0 {CW} {CH}" class="w-full h-auto">
+        <svg
+          bind:this={svgEl}
+          viewBox="0 0 {CW} {CH}"
+          class="w-full h-auto select-none {zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'}"
+          onwheel={onChartWheel}
+          onpointerdown={onChartPointerDown}
+          onpointermove={onChartPointerMove}
+          onpointerup={onChartPointerUp}
+          onpointerleave={() => {
+            panning = null;
+            hoverDist = null;
+          }}
+        >
+          <defs>
+            <clipPath id="compare-chart-clip">
+              <rect x={CPAD_L} y={CPAD_T} width={PLOT_W} height={PLOT_H} />
+            </clipPath>
+          </defs>
+
           <!-- Horizontal grid lines -->
           {#each [0, 0.25, 0.5, 0.75, 1] as frac}
             <line
-              x1={CPAD}
-              y1={CH - 24 - frac * (CH - 40)}
-              x2={CW - 14}
-              y2={CH - 24 - frac * (CH - 40)}
+              x1={CPAD_L}
+              y1={CPAD_T + PLOT_H - frac * PLOT_H}
+              x2={CW - CPAD_R}
+              y2={CPAD_T + PLOT_H - frac * PLOT_H}
               stroke="rgba(255,255,255,0.06)"
               stroke-width="1"
             />
             <text
-              x={CPAD - 5}
-              y={CH - 21 - frac * (CH - 40)}
+              x={CPAD_L - 6}
+              y={CPAD_T + PLOT_H + 3 - frac * PLOT_H}
               fill="#71717a"
               font-size="9"
               text-anchor="end"
@@ -230,27 +435,148 @@
               {Math.round(maxSpeed * frac)}
             </text>
           {/each}
-          <!-- Distance axis labels -->
+
+          <!-- Distance axis labels (adapts dynamically to zoomed range) -->
           {#each [0, 0.25, 0.5, 0.75, 1] as frac}
             <text
-              x={CPAD + frac * (CW - CPAD - 14)}
-              y={CH - 8}
+              x={CPAD_L + frac * PLOT_W}
+              y={CH - 6}
               fill="#71717a"
               font-size="9"
               text-anchor="middle"
               font-family="monospace"
             >
-              {Math.round(maxDist * frac)}{tr(lang, 'м', 'm')}
+              {Math.round(viewStart + frac * viewSpan)}{tr(lang, 'м', 'm')}
             </text>
           {/each}
 
-          {#if sdA.length >= 2}
-            <path d={toChartPath(sdA)} fill="none" stroke="#fbbf24" stroke-width="2.2" />
+          <!-- Clipped curves & gear shift vertical lines -->
+          <g clip-path="url(#compare-chart-clip)">
+            <!-- Gear shift vertical dashed lines for A (amber) -->
+            {#if showShiftsA}
+              {#each shiftsA as sh}
+                {#if sh.dist >= viewStart && sh.dist <= viewEnd}
+                  <line
+                    x1={distToX(sh.dist)}
+                    y1={CPAD_T}
+                    x2={distToX(sh.dist)}
+                    y2={CPAD_T + PLOT_H}
+                    stroke="rgba(251, 191, 36, 0.45)"
+                    stroke-width="1.2"
+                    stroke-dasharray="4 3"
+                  />
+                {/if}
+              {/each}
+            {/if}
+
+            <!-- Gear shift vertical dashed lines for B (sky) -->
+            {#if showShiftsB}
+              {#each shiftsB as sh}
+                {#if sh.dist >= viewStart && sh.dist <= viewEnd}
+                  <line
+                    x1={distToX(sh.dist)}
+                    y1={CPAD_T}
+                    x2={distToX(sh.dist)}
+                    y2={CPAD_T + PLOT_H}
+                    stroke="rgba(56, 189, 248, 0.42)"
+                    stroke-width="1.2"
+                    stroke-dasharray="2 3"
+                  />
+                {/if}
+              {/each}
+            {/if}
+
+            {#if sdA.length >= 2}
+              <path d={toChartPath(sdA)} fill="none" stroke="#fbbf24" stroke-width="2.3" />
+            {/if}
+            {#if sdB.length >= 2}
+              <path d={toChartPath(sdB)} fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="5 3" />
+            {/if}
+
+            <!-- Hover crosshair -->
+            {#if hoverDist != null && hoverDist >= viewStart && hoverDist <= viewEnd}
+              <line
+                x1={distToX(hoverDist)}
+                y1={CPAD_T}
+                x2={distToX(hoverDist)}
+                y2={CPAD_T + PLOT_H}
+                stroke="rgba(255,255,255,0.35)"
+                stroke-width="1"
+              />
+              {#if hoverA}
+                <circle cx={distToX(hoverDist)} cy={speedToY(hoverA.speed)} r="3.5" fill="#fbbf24" stroke="#09090b" stroke-width="1.2" />
+              {/if}
+              {#if hoverB}
+                <circle cx={distToX(hoverDist)} cy={speedToY(hoverB.speed)} r="3.5" fill="#38bdf8" stroke="#09090b" stroke-width="1.2" />
+              {/if}
+            {/if}
+          </g>
+
+          <!-- Gear shift labels outside clip so text is crisp -->
+          {#if showShiftsA}
+            {#each shiftsA as sh}
+              {#if sh.dist >= viewStart && sh.dist <= viewEnd}
+                <text
+                  x={distToX(sh.dist)}
+                  y={CPAD_T + PLOT_H + 12}
+                  fill="#fbbf24"
+                  font-size="8.5"
+                  font-weight="700"
+                  text-anchor="middle"
+                  font-family="monospace"
+                >
+                  G{sh.toGear}
+                </text>
+              {/if}
+            {/each}
           {/if}
-          {#if sdB.length >= 2}
-            <path d={toChartPath(sdB)} fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="5 3" />
+          {#if showShiftsB}
+            {#each shiftsB as sh}
+              {#if sh.dist >= viewStart && sh.dist <= viewEnd}
+                <text
+                  x={distToX(sh.dist)}
+                  y={CPAD_T - 6}
+                  fill="#38bdf8"
+                  font-size="8.5"
+                  font-weight="700"
+                  text-anchor="middle"
+                  font-family="monospace"
+                >
+                  G{sh.toGear}
+                </text>
+              {/if}
+            {/each}
           {/if}
         </svg>
+
+        <!-- Live hover readout / zoom hint -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 px-1">
+          {#if hoverDist != null && (hoverA || hoverB)}
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="text-zinc-300">{Math.round(hoverDist)}{tr(lang, 'м', 'm')}</span>
+              {#if hoverA}
+                <span class="text-amber-300">
+                  A: {hoverA.speed.toFixed(1)} {unit}{hoverA.gear > 0 ? ` · G${hoverA.gear}` : ''}
+                </span>
+              {/if}
+              {#if hoverB}
+                <span class="text-sky-300">
+                  B: {hoverB.speed.toFixed(1)} {unit}{hoverB.gear > 0 ? ` · G${hoverB.gear}` : ''}
+                </span>
+              {/if}
+              {#if hoverA && hoverB}
+                {@const dSpd = hoverA.speed - hoverB.speed}
+                <span class={dSpd >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                  Δ {dSpd >= 0 ? '+' : ''}{dSpd.toFixed(1)} {unit}
+                </span>
+              {/if}
+            </div>
+          {:else}
+            <span class="text-zinc-500">
+              {tr(lang, 'Колёсико мыши — масштаб · перетаскивание — сдвиг · линии G — переключения передач', 'Scroll wheel to zoom · drag to pan · G lines = gear shifts')}
+            </span>
+          {/if}
+        </div>
       {/if}
     </div>
 

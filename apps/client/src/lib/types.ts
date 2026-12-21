@@ -112,6 +112,7 @@ export interface TrailPoint {
   x: number;
   z: number;
   speed_kph: number;
+  gear?: number;
 }
 
 export interface FinalEntry {

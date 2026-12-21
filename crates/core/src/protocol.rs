@@ -136,6 +136,8 @@ pub struct StandingEntry {
     pub pos_z: f64,
     #[serde(default)]
     pub heading_rad: f32,
+    #[serde(default)]
+    pub gear: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,6 +158,8 @@ pub struct TrailPoint {
     pub x: f64,
     pub z: f64,
     pub speed_kph: f32,
+    #[serde(default)]
+    pub gear: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -228,6 +232,8 @@ pub enum ClientMsg {
         pos_z: f64,
         #[serde(default)]
         heading_rad: f32,
+        #[serde(default)]
+        gear: i32,
     },
     /// Sent immediately upon interpolated gate crossing.
     GateCrossed {
