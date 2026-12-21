@@ -1,5 +1,6 @@
 import type { FinalEntry, TrailPoint } from './types';
 import { formatMs } from './types';
+import { tr, type Lang } from './i18n';
 
 function speedColor(t: number): string {
   const c = Math.max(0, Math.min(1, t));
@@ -46,8 +47,9 @@ export function exportDragyResultCardPng(opts: {
   finishedAt: string;
   entry: FinalEntry;
   useMph: boolean;
+  lang?: Lang;
 }) {
-  const { trackName, roomCode, finishedAt, entry, useMph } = opts;
+  const { trackName, roomCode, finishedAt, entry, useMph, lang = 'ru' } = opts;
   const W = 960;
   const H = 560;
   const canvas = document.createElement('canvas');
@@ -126,7 +128,7 @@ export function exportDragyResultCardPng(opts: {
   const conv = (kph: number) => (useMph ? kph * 0.621371 : kph);
 
   const stats: Array<[string, string]> = [];
-  if (entry.best_lap_ms != null) stats.push(['Лучший круг', formatMs(entry.best_lap_ms)]);
+  if (entry.best_lap_ms != null) stats.push([tr(lang, 'Лучший круг', 'Best Lap'), formatMs(entry.best_lap_ms)]);
   if (dm) {
     if (dm.zero_to_60_mph_ms != null) stats.push(['0–60 MPH', formatMs(dm.zero_to_60_mph_ms)]);
     if (dm.zero_to_100_kph_ms != null) stats.push(['0–100 KM/H', formatMs(dm.zero_to_100_kph_ms)]);
@@ -147,17 +149,17 @@ export function exportDragyResultCardPng(opts: {
     if (dm.roll_100_200_kph_ms != null) stats.push(['100–200 KM/H', formatMs(dm.roll_100_200_kph_ms)]);
     if (dm.roll_60_130_mph_ms != null) stats.push(['60–130 MPH', formatMs(dm.roll_60_130_mph_ms)]);
     if (dm.brake_60_0_mph_ms != null) {
-      stats.push(['60–0 MPH', `${formatMs(dm.brake_60_0_mph_ms)} (${(dm.brake_60_0_mph_m ?? 0).toFixed(1)}м)`]);
+      stats.push(['60–0 MPH', `${formatMs(dm.brake_60_0_mph_ms)} (${(dm.brake_60_0_mph_m ?? 0).toFixed(1)}${tr(lang, 'м', 'm')})`]);
     }
     if (dm.brake_100_0_kph_ms != null) {
-      stats.push(['100–0 KM/H', `${formatMs(dm.brake_100_0_kph_ms)} (${(dm.brake_100_0_kph_m ?? 0).toFixed(1)}м)`]);
+      stats.push(['100–0 KM/H', `${formatMs(dm.brake_100_0_kph_ms)} (${(dm.brake_100_0_kph_m ?? 0).toFixed(1)}${tr(lang, 'м', 'm')})`]);
     }
-    stats.push(['Макс. скорость', `${conv(dm.max_speed_kph).toFixed(1)} ${spdUnit}`]);
-    stats.push(['Уклон ΔY', `${dm.elevation_delta_m >= 0 ? '+' : ''}${dm.elevation_delta_m.toFixed(1)} м`]);
+    stats.push([tr(lang, 'Макс. скорость', 'Max Speed'), `${conv(dm.max_speed_kph).toFixed(1)} ${spdUnit}`]);
+    stats.push([tr(lang, 'Уклон ΔY', 'Elevation ΔY'), `${dm.elevation_delta_m >= 0 ? '+' : ''}${dm.elevation_delta_m.toFixed(1)} ${tr(lang, 'м', 'm')}`]);
   } else if (entry.trail && entry.trail.length > 0) {
     const maxKph = Math.max(...entry.trail.map((p) => p.speed_kph));
-    stats.push(['Макс. скорость', `${conv(maxKph).toFixed(1)} ${spdUnit}`]);
-    stats.push(['Точек трека', `${entry.trail.length}`]);
+    stats.push([tr(lang, 'Макс. скорость', 'Max Speed'), `${conv(maxKph).toFixed(1)} ${spdUnit}`]);
+    stats.push([tr(lang, 'Точек трека', 'Trail Points'), `${entry.trail.length}`]);
   }
 
   const cols = 2;
@@ -261,7 +263,7 @@ export function exportDragyResultCardPng(opts: {
     ctx.fillStyle = '#52525b';
     ctx.font = '600 14px "Segoe UI", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('Трек маршрута отсутствует', mapX + mapW / 2, mapY + mapH / 2);
+    ctx.fillText(tr(lang, 'Трек маршрута отсутствует', 'No route trail available'), mapX + mapW / 2, mapY + mapH / 2);
   }
 
   // Trigger download

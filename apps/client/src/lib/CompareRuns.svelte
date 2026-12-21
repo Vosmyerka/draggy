@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { FinalEntry, TrailPoint } from './types';
   import { formatMs } from './types';
+  import { tr, type Lang } from './i18n';
 
   export interface CompareRunItem {
     id: string;
@@ -13,10 +14,12 @@
     runA,
     runB,
     useMph = false,
+    lang = 'ru',
   }: {
     runA: CompareRunItem;
     runB: CompareRunItem;
     useMph?: boolean;
+    lang?: Lang;
   } = $props();
 
   const unit = $derived(useMph ? 'MPH' : 'KM/H');
@@ -137,9 +140,13 @@
   <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 items-center">
     <!-- Speed vs Distance Chart -->
     <div class="lg:col-span-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-      <div class="text-[10px] text-zinc-400 uppercase mb-1">График: Скорость ({unit}) vs Дистанция (м)</div>
+      <div class="text-[10px] text-zinc-400 uppercase mb-1">
+        {tr(lang, `График: Скорость (${unit}) vs Дистанция (м)`, `Chart: Speed (${unit}) vs Distance (m)`)}
+      </div>
       {#if sdA.length < 2 && sdB.length < 2}
-        <div class="h-44 flex items-center justify-center text-zinc-500">Нет точек маршрута для построения графика</div>
+        <div class="h-44 flex items-center justify-center text-zinc-500">
+          {tr(lang, 'Нет точек маршрута для построения графика', 'No trail points to plot chart')}
+        </div>
       {:else}
         <svg viewBox="0 0 {CW} {CH}" class="w-full h-auto">
           <!-- Horizontal grid lines -->
@@ -173,7 +180,7 @@
               text-anchor="middle"
               font-family="monospace"
             >
-              {Math.round(maxDist * frac)}м
+              {Math.round(maxDist * frac)}{tr(lang, 'м', 'm')}
             </text>
           {/each}
 
@@ -189,9 +196,9 @@
 
     <!-- Overlaid Trajectory Map -->
     <div class="lg:col-span-2 p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-      <div class="text-[10px] text-zinc-400 uppercase mb-1">Наложение траекторий (A · B)</div>
+      <div class="text-[10px] text-zinc-400 uppercase mb-1">{tr(lang, 'Наложение траекторий (A · B)', 'Trajectory Overlay (A · B)')}</div>
       {#if !mapBounds}
-        <div class="h-44 flex items-center justify-center text-zinc-500">Нет данных траектории</div>
+        <div class="h-44 flex items-center justify-center text-zinc-500">{tr(lang, 'Нет данных траектории', 'No trajectory data')}</div>
       {:else}
         <svg viewBox="0 0 {MW} {MH}" class="w-full h-auto">
           <path d={toMapPath(runA.entry.trail ?? [])} fill="none" stroke="#fbbf24" stroke-width="3" stroke-linecap="round" stroke-opacity="0.9" />

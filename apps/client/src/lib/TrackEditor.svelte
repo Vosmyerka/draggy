@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Gate2D, TrackConfig } from './types';
+  import { tr, type Lang } from './i18n';
   import TrackMiniMap from './TrackMiniMap.svelte';
 
   interface Props {
@@ -8,6 +9,7 @@
     truckZ: number;
     headingRad: number;
     showTruck: boolean;
+    lang?: Lang;
     onSave: (track: TrackConfig) => Promise<void> | void;
     onCancel: () => void;
   }
@@ -18,6 +20,7 @@
     truckZ = 0,
     headingRad = 0,
     showTruck = false,
+    lang = 'ru',
     onSave,
     onCancel,
   }: Props = $props();
@@ -166,20 +169,20 @@
 <div class="p-5 rounded-2xl bg-zinc-900/80 border border-amber-500/40 space-y-5">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h3 class="text-base font-black text-amber-400">Редактор трассы и точек</h3>
+      <h3 class="text-base font-black text-amber-400">{tr(lang, 'Редактор трассы и точек', 'Track & Gates Editor')}</h3>
       <p class="text-[11px] text-zinc-400">
-        Редактируйте координаты, ширину и порядок ворот, вставляйте точки между существующими и задавайте регламент.
+        {tr(lang, 'Редактируйте координаты, ширину и порядок ворот, вставляйте точки между существующими и задавайте регламент.', 'Edit gate coordinates, width, and order, insert checkpoints, and configure race regulations.')}
       </p>
     </div>
     <div class="flex gap-2 text-xs">
       <button onclick={copyJson} class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer">
-        {copiedMsg ? '✓ JSON скопирован' : 'Экспорт JSON'}
+        {copiedMsg ? tr(lang, '✓ JSON скопирован', '✓ JSON Copied') : tr(lang, 'Экспорт JSON', 'Export JSON')}
       </button>
       <button onclick={onCancel} class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer">
-        Отмена
+        {tr(lang, 'Отмена', 'Cancel')}
       </button>
       <button onclick={handleSave} class="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer">
-        Сохранить трассу
+        {tr(lang, 'Сохранить трассу', 'Save Track')}
       </button>
     </div>
   </div>
@@ -189,36 +192,36 @@
     <div class="flex-1 space-y-3 w-full text-xs">
       <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5">
         <label class="col-span-2 space-y-1">
-          <span class="text-zinc-400">Название трассы</span>
+          <span class="text-zinc-400">{tr(lang, 'Название трассы', 'Track Name')}</span>
           <input bind:value={draft.name} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800" />
         </label>
         <label class="space-y-1">
-          <span class="text-zinc-400">Режим</span>
+          <span class="text-zinc-400">{tr(lang, 'Режим', 'Mode')}</span>
           <select bind:value={draft.mode} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800">
-            <option value="circuit">Кольцо (Circuit)</option>
-            <option value="drag">Драг (Drag)</option>
+            <option value="circuit">{tr(lang, 'Кольцо (Circuit)', 'Circuit')}</option>
+            <option value="drag">{tr(lang, 'Драг (Drag)', 'Drag')}</option>
           </select>
         </label>
         <label class="space-y-1">
-          <span class="text-zinc-400">Кругов</span>
+          <span class="text-zinc-400">{tr(lang, 'Кругов', 'Laps')}</span>
           <input type="number" bind:value={draft.laps} min="1" max="999" disabled={draft.mode === 'drag'} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 disabled:opacity-40" />
         </label>
       </div>
 
       <!-- Regulations -->
       <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
-        <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Регламент и античит трассы</div>
+        <div class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">{tr(lang, 'Регламент и античит трассы', 'Track Regulations & Anti-Cheat')}</div>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 items-end">
           <label class="flex items-center gap-2 py-1.5 cursor-pointer">
             <input type="checkbox" bind:checked={draft.regulations.require_trailer} class="accent-amber-500" />
-            <span>Обязателен прицеп</span>
+            <span>{tr(lang, 'Обязателен прицеп', 'Trailer required')}</span>
           </label>
           <label class="flex items-center gap-2 py-1.5 cursor-pointer">
             <input type="checkbox" bind:checked={draft.regulations.allow_f7_repair} class="accent-amber-500" />
-            <span>Разрешить F7</span>
+            <span>{tr(lang, 'Разрешить F7', 'Allow F7 repair')}</span>
           </label>
           <label class="space-y-1">
-            <span class="text-zinc-400">Мин. груз (кг)</span>
+            <span class="text-zinc-400">{tr(lang, 'Мин. груз (кг)', 'Min cargo (kg)')}</span>
             <input
               type="number"
               value={draft.regulations.min_cargo_mass_kg ?? ''}
@@ -226,12 +229,12 @@
                 const v = (e.currentTarget as HTMLInputElement).value;
                 draft.regulations.min_cargo_mass_kg = v === '' ? null : Number(v);
               }}
-              placeholder="Любой"
+              placeholder={tr(lang, 'Любой', 'Any')}
               class="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-800"
             />
           </label>
           <label class="space-y-1">
-            <span class="text-zinc-400">Макс. износ (%)</span>
+            <span class="text-zinc-400">{tr(lang, 'Макс. износ (%)', 'Max damage (%)')}</span>
             <input
               type="number"
               bind:value={draft.regulations.max_damage_pct}
@@ -258,19 +261,19 @@
 
   <!-- Gate Actions Toolbar -->
   <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-    <span class="font-bold text-zinc-200">Точки / ворота трассы ({draft.gates.length})</span>
+    <span class="font-bold text-zinc-200">{tr(lang, 'Точки / ворота трассы', 'Track Gates')} ({draft.gates.length})</span>
     <div class="flex flex-wrap gap-1.5">
       <button
         onclick={() => insertGateAt(0, showTruck)}
         class="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
       >
-        + Вставить в начало
+        + {tr(lang, 'Вставить в начало', 'Insert at start')}
       </button>
       <button
         onclick={() => insertGateAt(draft.gates.length, showTruck)}
         class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold cursor-pointer"
       >
-        + Добавить точку в конец {showTruck ? '(позиция авто)' : ''}
+        + {tr(lang, 'Добавить точку в конец', 'Append gate')} {showTruck ? tr(lang, '(позиция авто)', '(vehicle pos)') : ''}
       </button>
     </div>
   </div>
@@ -281,12 +284,12 @@
       <thead class="text-zinc-500 border-b border-zinc-800 bg-zinc-900/50">
         <tr class="text-left">
           <th class="py-2 px-2">#</th>
-          <th class="px-2">Название</th>
-          <th class="px-2">Тип</th>
+          <th class="px-2">{tr(lang, 'Название', 'Name')}</th>
+          <th class="px-2">{tr(lang, 'Тип', 'Type')}</th>
           <th class="px-2">X</th>
           <th class="px-2">Z</th>
-          <th class="px-2">Шир. (м)</th>
-          <th class="px-2 text-right">Действия</th>
+          <th class="px-2">{tr(lang, 'Шир. (м)', 'Width (m)')}</th>
+          <th class="px-2 text-right">{tr(lang, 'Действия', 'Actions')}</th>
         </tr>
       </thead>
       <tbody>
@@ -297,8 +300,8 @@
             <td class="py-1.5 px-2 font-mono text-zinc-400">
               <div class="flex items-center gap-1">
                 <span>{i}</span>
-                <button onclick={() => moveGate(i, -1)} disabled={i === 0} class="px-1 text-zinc-400 hover:text-white disabled:opacity-25 cursor-pointer" title="Выше">↑</button>
-                <button onclick={() => moveGate(i, 1)} disabled={i === draft.gates.length - 1} class="px-1 text-zinc-400 hover:text-white disabled:opacity-25 cursor-pointer" title="Ниже">↓</button>
+                <button onclick={() => moveGate(i, -1)} disabled={i === 0} class="px-1 text-zinc-400 hover:text-white disabled:opacity-25 cursor-pointer" title={tr(lang, 'Выше', 'Move up')}>↑</button>
+                <button onclick={() => moveGate(i, 1)} disabled={i === draft.gates.length - 1} class="px-1 text-zinc-400 hover:text-white disabled:opacity-25 cursor-pointer" title={tr(lang, 'Ниже', 'Move down')}>↓</button>
               </div>
             </td>
             <td class="px-2">
@@ -349,22 +352,22 @@
                   <button
                     onclick={() => snapGateToTruck(i)}
                     class="px-2 py-1 rounded bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 cursor-pointer"
-                    title="Переместить точку на текущую позицию грузовика"
+                    title={tr(lang, 'Переместить точку на текущую позицию грузовика', 'Snap gate to current vehicle position')}
                   >
-                    📍 Сюда
+                    📍 {tr(lang, 'Сюда', 'Here')}
                   </button>
                 {/if}
                 <button
                   onclick={() => insertGateAt(i + 1, false)}
                   class="px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 cursor-pointer"
-                  title="Вставить новую точку между этой и следующей"
+                  title={tr(lang, 'Вставить новую точку между этой и следующей', 'Insert new gate after this one')}
                 >
-                  + После
+                  + {tr(lang, 'После', 'After')}
                 </button>
                 <button
                   onclick={() => deleteGate(i)}
                   class="px-2 py-1 rounded bg-red-500/20 text-red-300 hover:bg-red-500/30 cursor-pointer"
-                  title="Удалить точку"
+                  title={tr(lang, 'Удалить точку', 'Delete gate')}
                 >
                   ✕
                 </button>

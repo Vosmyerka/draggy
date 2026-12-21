@@ -44,7 +44,7 @@
 
   let hud = $state<HudSnapshot | null>(null);
   let spd = $derived(formatSpeed(hud?.speed_kph, hud?.game, hud?.speed_unit));
-  let statusMsg = $state<string>('Готов к настройке');
+  let statusMsg = $state<string>('');
   let errorMsg = $state<string | null>(null);
   let logs = $state<string[]>([]);
   let savedTracks = $state<TrackConfig[]>([]);
@@ -218,7 +218,7 @@
 
   async function copyLogs() {
     await navigator.clipboard.writeText(logs.join('\n'));
-    statusMsg = 'Логи скопированы в буфер обмена';
+    statusMsg = tr(lang, 'Логи скопированы в буфер обмена', 'Logs copied to clipboard');
   }
 
   async function refreshPlugins() {
@@ -313,7 +313,7 @@
 
   async function installPlugin(game: 'ATS' | 'ETS2') {
     errorMsg = null;
-    statusMsg = `Установка draggy-scs-telemetry.dll для ${game}...`;
+    statusMsg = tr(lang, `Установка draggy-scs-telemetry.dll для ${game}...`, `Installing draggy-scs-telemetry.dll for ${game}...`);
     try {
       const customDir = (manualPaths[game] ?? '').trim();
       statusMsg = await invoke<string>('install_scs_plugin', {
@@ -331,7 +331,7 @@
     try {
       await invoke('set_telemetry_source', { mode });
       mockMode = mode;
-      statusMsg = mode === 'off' ? 'Источник: реальная игра (SCS SDK)' : `Включён Mock-симулятор (${mode})`;
+      statusMsg = mode === 'off' ? tr(lang, 'Источник: реальная игра (SCS SDK)', 'Source: real game (SCS SDK)') : tr(lang, `Включён Mock-симулятор (${mode})`, `Mock simulator enabled (${mode})`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -345,7 +345,7 @@
       connectedRoom = false;
     }
     await invoke('set_driver_name', { name: driverName });
-    statusMsg = `Выбран одиночный заезд (пилот: ${driverName})`;
+    statusMsg = tr(lang, `Выбран одиночный заезд (пилот: ${driverName})`, `Solo session selected (driver: ${driverName})`);
     section = 'track';
   }
 
@@ -420,7 +420,7 @@
     try {
       await invoke('delete_saved_track', { trackId });
       savedTracks = await invoke<TrackConfig[]>('list_saved_tracks');
-      statusMsg = 'Трасса удалена';
+      statusMsg = tr(lang, 'Трасса удалена', 'Track deleted');
     } catch (e) {
       errorMsg = String(e);
     }
@@ -433,7 +433,7 @@
       editingTrack = null;
       savedTracks = await invoke<TrackConfig[]>('list_saved_tracks');
       activeLaps = track.laps;
-      statusMsg = `Трасса «${track.name}» сохранена и активирована!`;
+      statusMsg = tr(lang, `Трасса «${track.name}» сохранена и активирована!`, `Track "${track.name}" saved and activated!`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -462,7 +462,7 @@
     try {
       const code = encodeShareCode(track);
       await navigator.clipboard.writeText(code);
-      statusMsg = `Код трассы «${track.name}» скопирован (вставьте другу в «Импорт»!)`;
+      statusMsg = tr(lang, `Код трассы «${track.name}» скопирован (вставьте другу в «Импорт»!)`, `Track share code for "${track.name}" copied!`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -473,7 +473,7 @@
     try {
       await invoke('delete_race_history_item', { id });
       await refreshHistory();
-      statusMsg = 'Запись удалена из истории';
+      statusMsg = tr(lang, 'Запись удалена из истории', 'Entry deleted from history');
     } catch (e) {
       errorMsg = String(e);
     }
@@ -484,7 +484,7 @@
     try {
       const removed = await invoke<number>('clear_invalid_history');
       await refreshHistory();
-      statusMsg = removed > 0 ? `Удалено невалидных заездов: ${removed}` : 'Невалидных заездов не найдено';
+      statusMsg = removed > 0 ? tr(lang, `Удалено невалидных заездов: ${removed}`, `Removed invalid runs: ${removed}`) : tr(lang, 'Невалидных заездов не найдено', 'No invalid runs found');
     } catch (e) {
       errorMsg = String(e);
     }
@@ -498,7 +498,7 @@
       savedTracks = await invoke<TrackConfig[]>('list_saved_tracks');
       importJsonText = '';
       showImportJson = false;
-      statusMsg = `Импортирована трасса «${imported.name}»`;
+      statusMsg = tr(lang, `Импортирована трасса «${imported.name}»`, `Imported track "${imported.name}"`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -522,12 +522,12 @@
       }),
     ];
     await navigator.clipboard.writeText(rows.join('\n'));
-    statusMsg = 'Таблица отсечек скопирована в формате CSV!';
+    statusMsg = tr(lang, 'Таблица отсечек скопирована в формате CSV!', 'Splits table copied as CSV!');
   }
 
   async function checkUpdates(silent = false) {
     if (!githubRepo.trim()) {
-      if (!silent) errorMsg = 'Укажите GitHub-репозиторий (например, username/DRAGGY)';
+      if (!silent) errorMsg = tr(lang, 'Укажите GitHub-репозиторий (например, username/DRAGGY)', 'Specify a GitHub repository (e.g. username/DRAGGY)');
       return;
     }
     checkingUpdates = true;
@@ -537,8 +537,8 @@
       updateInfo = info;
       if (!silent) {
         statusMsg = info.has_update
-          ? `Доступно обновление v${info.latest_version}!`
-          : `Установлена актуальная версия (v${info.current_version})`;
+          ? tr(lang, `Доступно обновление v${info.latest_version}!`, `Update v${info.latest_version} available!`)
+          : tr(lang, `Установлена актуальная версия (v${info.current_version})`, `Up to date (v${info.current_version})`);
       }
     } catch (e) {
       if (!silent) errorMsg = String(e);
@@ -549,12 +549,12 @@
 
   async function applyUpdate() {
     if (!updateInfo?.download_url) {
-      errorMsg = 'В релизе на GitHub не найден файл DRAGGY.exe';
+      errorMsg = tr(lang, 'В релизе на GitHub не найден файл DRAGGY.exe', 'DRAGGY.exe asset not found in GitHub release');
       return;
     }
     installingUpdate = true;
     errorMsg = null;
-    statusMsg = `Скачивание DRAGGY v${updateInfo.latest_version}...`;
+    statusMsg = tr(lang, `Скачивание DRAGGY v${updateInfo.latest_version}...`, `Downloading DRAGGY v${updateInfo.latest_version}...`);
     try {
       await invoke('install_update', { downloadUrl: updateInfo.download_url });
     } catch (e) {
@@ -583,7 +583,7 @@
       });
       connectedRoom = true;
       sessionMode = 'multiplayer';
-      statusMsg = `Комната ${roomCode.toUpperCase()} создана!`;
+      statusMsg = tr(lang, `Комната ${roomCode.toUpperCase()} создана!`, `Room ${roomCode.toUpperCase()} created!`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -603,7 +603,7 @@
       });
       connectedRoom = true;
       sessionMode = 'multiplayer';
-      statusMsg = `Подключено к комнате ${roomCode.toUpperCase()}`;
+      statusMsg = tr(lang, `Подключено к комнате ${roomCode.toUpperCase()}`, `Connected to room ${roomCode.toUpperCase()}`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -612,7 +612,7 @@
   async function disconnectRoom() {
     await invoke('disconnect_room');
     connectedRoom = false;
-    statusMsg = 'Вы вышли из комнаты';
+    statusMsg = tr(lang, 'Вы вышли из комнаты', 'Disconnected from room');
   }
 
   async function toggleSpectatorMode() {
@@ -648,7 +648,7 @@
     errorMsg = null;
     try {
       await invoke('transfer_admin', { targetDriverId });
-      statusMsg = `Права админа переданы пилоту ${targetName}`;
+      statusMsg = tr(lang, `Права админа переданы пилоту ${targetName}`, `Admin rights transferred to ${targetName}`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -658,7 +658,7 @@
     errorMsg = null;
     try {
       await invoke('kick_driver', { targetDriverId });
-      statusMsg = `Участник ${targetName} исключён из комнаты`;
+      statusMsg = tr(lang, `Участник ${targetName} исключён из комнаты`, `Kicked ${targetName} from room`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -672,7 +672,7 @@
     await invoke('stop_local_server');
     localServerRunning = false;
     localServerAddr = null;
-    statusMsg = 'Локальный сервер остановлен';
+    statusMsg = tr(lang, 'Локальный сервер остановлен', 'Local server stopped');
   }
 
   function toggleCompareRun(item: CompareRunItem) {
@@ -746,7 +746,7 @@
   async function hostP2pRoom() {
     errorMsg = null;
     p2pBusy = true;
-    statusMsg = 'Запуск P2P-комнаты (iroh)...';
+    statusMsg = tr(lang, 'Запуск P2P-комнаты (iroh)...', 'Starting P2P room (iroh)...');
     try {
       const invite = await invoke<string>('start_p2p_room', {
         roomCode: roomCode.trim().toUpperCase() || 'DRAG01',
@@ -758,7 +758,7 @@
       connectedRoom = true;
       localServerRunning = true;
       await navigator.clipboard.writeText(invite).catch(() => {});
-      statusMsg = 'P2P-комната запущена! Код приглашения скопирован в буфер обмена.';
+      statusMsg = tr(lang, 'P2P-комната запущена! Код приглашения скопирован в буфер обмена.', 'P2P room started! Invite code copied to clipboard.');
     } catch (e) {
       errorMsg = String(e);
     } finally {
@@ -769,11 +769,11 @@
   async function joinP2pRoom() {
     errorMsg = null;
     if (!p2pInviteInput.trim()) {
-      errorMsg = 'Вставьте код приглашения DRAGGY-P2P:... от друга';
+      errorMsg = tr(lang, 'Вставьте код приглашения DRAGGY-P2P:... от друга', 'Paste a DRAGGY-P2P:... invite code from the host');
       return;
     }
     p2pBusy = true;
-    statusMsg = 'Подключение к P2P-комнате друга (iroh)...';
+    statusMsg = tr(lang, 'Подключение к P2P-комнате друга (iroh)...', 'Connecting to P2P room (iroh)...');
     try {
       const joinedCode = await invoke<string>('join_p2p_room', {
         inviteCode: p2pInviteInput.trim(),
@@ -784,7 +784,7 @@
       });
       roomCode = joinedCode;
       connectedRoom = true;
-      statusMsg = `Подключено к P2P-комнате ${joinedCode}!`;
+      statusMsg = tr(lang, `Подключено к P2P-комнате ${joinedCode}!`, `Connected to P2P room ${joinedCode}!`);
     } catch (e) {
       errorMsg = String(e);
     } finally {
@@ -795,12 +795,12 @@
   async function copyP2pInvite() {
     if (!hud?.p2p_invite_code) return;
     await navigator.clipboard.writeText(hud.p2p_invite_code);
-    statusMsg = 'P2P-код приглашения скопирован — отправьте другу!';
+    statusMsg = tr(lang, 'P2P-код приглашения скопирован — отправьте другу!', 'P2P invite code copied — send it to your friend!');
   }
 
   async function copyObsUrl() {
     await navigator.clipboard.writeText('http://127.0.0.1:7789/obs');
-    statusMsg = 'URL для OBS Browser Source скопирован: http://127.0.0.1:7789/obs';
+    statusMsg = tr(lang, 'URL для OBS Browser Source скопирован: http://127.0.0.1:7789/obs', 'OBS Browser Source URL copied: http://127.0.0.1:7789/obs');
   }
 
   async function startFreeDragy(distM?: number) {
@@ -809,7 +809,7 @@
     freeDragyDistanceM = target;
     try {
       await invoke('start_free_dragy', { distanceM: target });
-      statusMsg = `Включён Free Dragy / Roll (${Math.round(target)}м) — разгоняйтесь на любой дороге!`;
+      statusMsg = tr(lang, `Включён Free Dragy / Roll (${Math.round(target)}м) — разгоняйтесь на любой дороге!`, `Free Dragy / Roll enabled (${Math.round(target)}m) — drive on any road!`);
       section = 'race';
     } catch (e) {
       errorMsg = String(e);
@@ -825,7 +825,7 @@
         distanceM: distance,
         gateWidthM: 30.0,
       });
-      statusMsg = `Финиш «${track.name}» поставлен строго перед вами!`;
+      statusMsg = tr(lang, `Финиш «${track.name}» поставлен строго перед вами!`, `Finish "${track.name}" placed straight ahead!`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -836,7 +836,7 @@
     try {
       await invoke('load_saved_track', { track });
       activeLaps = track.laps;
-      statusMsg = `Выбрана трасса «${track.name}»`;
+      statusMsg = tr(lang, `Выбрана трасса «${track.name}»`, `Selected track "${track.name}"`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -847,7 +847,7 @@
     try {
       const updated = await invoke<number>('set_track_laps', { laps: activeLaps });
       activeLaps = updated;
-      statusMsg = `Количество кругов обновлено: ${updated}`;
+      statusMsg = tr(lang, `Количество кругов обновлено: ${updated}`, `Lap count updated: ${updated}`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -857,7 +857,7 @@
     errorMsg = null;
     try {
       await invoke('reset_local_race');
-      statusMsg = 'Заезд сброшен — готов к новому старту!';
+      statusMsg = tr(lang, 'Заезд сброшен — готов к новому старту!', 'Race reset — ready for launch!');
     } catch (e) {
       errorMsg = String(e);
     }
@@ -867,7 +867,7 @@
     errorMsg = null;
     try {
       await invoke('host_start_countdown', { delayMs: 5000 });
-      statusMsg = 'Запущен обратный отсчёт (5 сек)';
+      statusMsg = tr(lang, 'Запущен обратный отсчёт (5 сек)', '5-second countdown started');
     } catch (e) {
       errorMsg = String(e);
     }
@@ -887,7 +887,7 @@
       recActive = true;
       recGateCount = 0;
       exportedTrackJson = '';
-      statusMsg = 'Разметка активна — жмите F10 в игре, чтобы ставить ворота';
+      statusMsg = tr(lang, 'Разметка активна — жмите F10 в игре, чтобы ставить ворота', 'Recording active — press F10 in-game to place gates');
     } catch (e) {
       errorMsg = String(e);
     }
@@ -897,7 +897,7 @@
     errorMsg = null;
     try {
       await invoke('recorder_set_start_zone', { radiusM: 15.0 });
-      statusMsg = 'Стартовая зона Drag записана';
+      statusMsg = tr(lang, 'Стартовая зона Drag записана', 'Drag start zone recorded');
     } catch (e) {
       errorMsg = String(e);
     }
@@ -907,7 +907,7 @@
     errorMsg = null;
     try {
       recGateCount = await invoke<number>('recorder_add_gate');
-      statusMsg = `Ворота #${recGateCount} добавлены`;
+      statusMsg = tr(lang, `Ворота #${recGateCount} добавлены`, `Gate #${recGateCount} placed`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -917,7 +917,7 @@
     errorMsg = null;
     try {
       recGateCount = await invoke<number>('recorder_undo');
-      statusMsg = `Последние ворота отменены (осталось: ${recGateCount})`;
+      statusMsg = tr(lang, `Последние ворота отменены (осталось: ${recGateCount})`, `Last gate undone (remaining: ${recGateCount})`);
     } catch (e) {
       errorMsg = String(e);
     }
@@ -928,7 +928,7 @@
     await invoke('recorder_cancel');
     recActive = false;
     recGateCount = 0;
-    statusMsg = 'Разметка отменена';
+    statusMsg = tr(lang, 'Разметка отменена', 'Recording cancelled');
   }
 
   async function recorderFinish() {
@@ -939,7 +939,7 @@
       exportedTrackJson = JSON.stringify(track, null, 2);
       savedTracks = await invoke<TrackConfig[]>('list_saved_tracks');
       activeLaps = track.laps;
-      statusMsg = `Трасса «${track.name}» сохранена и готова к заезду!`;
+      statusMsg = tr(lang, `Трасса «${track.name}» сохранена и готова к заезду!`, `Track "${track.name}" saved and ready!`);
       section = 'race';
     } catch (e) {
       errorMsg = String(e);
@@ -972,7 +972,7 @@
 
   async function resetHudPositions() {
     await invoke('reset_widget_layout');
-    statusMsg = 'Позиции виджетов HUD сброшены';
+    statusMsg = tr(lang, 'Позиции виджетов HUD сброшены', 'HUD widget positions reset');
   }
 </script>
 
@@ -1019,7 +1019,7 @@
               <span>{label}</span>
             </span>
             {#if id === 'settings' && !step1Ready}
-              <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title="Плагин SCS не установлен"></span>
+              <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title={tr(lang, 'Плагин SCS не установлен', 'SCS plugin not installed')}></span>
             {:else if id === 'mode' && connectedRoom}
               <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold {section === 'mode' ? 'bg-zinc-950/20 text-zinc-950' : 'bg-emerald-500/20 text-emerald-300'}">
                 {hud?.drivers.length ?? 1}
@@ -1112,18 +1112,18 @@
           <button
             onclick={startCountdown}
             class="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold cursor-pointer"
-            title="Запустить светофор ({hotkeyLights || '—'})"
+            title={tr(lang, `Запустить светофор (${hotkeyLights || '—'})`, `Start countdown lights (${hotkeyLights || '—'})`)}
           >
-            🚦 Старт {hotkeyLights ? `(${hotkeyLights})` : ''}
+            🚦 {tr(lang, 'Старт', 'Start')} {hotkeyLights ? `(${hotkeyLights})` : ''}
           </button>
         {/if}
         {#if (canControlRace || hud?.track_mode === 'free_dragy') && hud?.track_name}
           <button
             onclick={resetRace}
             class="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 font-semibold cursor-pointer"
-            title="Сбросить заезд ({hotkeyReset || '—'})"
+            title={tr(lang, `Сбросить заезд (${hotkeyReset || '—'})`, `Reset race (${hotkeyReset || '—'})`)}
           >
-            🔄 Сброс {hotkeyReset ? `(${hotkeyReset})` : ''}
+            🔄 {tr(lang, 'Сброс', 'Reset')} {hotkeyReset ? `(${hotkeyReset})` : ''}
           </button>
         {/if}
         <button
@@ -1131,7 +1131,7 @@
           class="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer {overlayVisible
             ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
             : 'bg-zinc-900 border-zinc-700 text-zinc-400'}"
-          title="Вкл/Выкл игровой HUD ({hotkeyToggleHud || '—'})"
+          title={tr(lang, `Вкл/Выкл игровой HUD (${hotkeyToggleHud || '—'})`, `Toggle in-game HUD (${hotkeyToggleHud || '—'})`)}
         >
           {overlayVisible ? '👁 HUD' : '🚫 HUD'}
         </button>
@@ -1146,14 +1146,14 @@
       {#if updateInfo?.has_update}
         <div class="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs flex flex-wrap justify-between items-center gap-2">
           <span>
-            🚀 Доступно обновление <strong>DRAGGY v{updateInfo.latest_version}</strong> (текущая v{updateInfo.current_version})
+            🚀 {tr(lang, 'Доступно обновление', 'Update available')} <strong>DRAGGY v{updateInfo.latest_version}</strong> ({tr(lang, 'текущая', 'current')} v{updateInfo.current_version})
           </span>
           <button
             onclick={applyUpdate}
             disabled={installingUpdate}
             class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer disabled:opacity-50"
           >
-            {installingUpdate ? 'Скачивание...' : 'Обновить и перезапустить'}
+            {installingUpdate ? tr(lang, 'Скачивание...', 'Downloading...') : tr(lang, 'Обновить и перезапустить', 'Update & Restart')}
           </button>
         </div>
       {/if}
@@ -1169,9 +1169,9 @@
       {#if section === 'setup'}
         <div class="max-w-3xl space-y-5">
           <div>
-            <h2 class="text-xl font-black">Шаг 1 · Подключение ATS / ETS2</h2>
+            <h2 class="text-xl font-black">{tr(lang, 'Шаг 1 · Подключение ATS / ETS2', 'Step 1 · Connect ATS / ETS2')}</h2>
             <p class="text-xs text-zinc-400 mt-1">
-              Убедитесь, что установлен плагин телеметрии <code class="text-amber-300">draggy-scs-telemetry.dll</code>, а игра запущена в режиме <strong>«Без рамки» (Borderless Windowed)</strong>.
+              {tr(lang, 'Убедитесь, что установлен плагин телеметрии', 'Make sure the telemetry plugin')} <code class="text-amber-300">draggy-scs-telemetry.dll</code> {tr(lang, 'и игра запущена в режиме', 'is installed and the game runs in')} <strong>{tr(lang, '«Без рамки» (Borderless Windowed)', 'Borderless Windowed mode')}</strong>.
             </p>
           </div>
 
@@ -1183,12 +1183,12 @@
               <div class="w-3 h-3 rounded-full {hud?.connected_telemetry ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}"></div>
               <div>
                 <div class="text-sm font-bold">
-                  {hud?.connected_telemetry ? `Подключено к ${hud.game}!` : 'Ожидание запуска игры...'}
+                  {hud?.connected_telemetry ? tr(lang, `Подключено к ${hud.game}!`, `Connected to ${hud.game}!`) : tr(lang, 'Ожидание запуска игры...', 'Waiting for game to launch...')}
                 </div>
                 <div class="text-xs text-zinc-400">
                   {hud?.connected_telemetry
-                    ? `Источник: ${hud.source_name} · Координаты X=${hud.pos_x.toFixed(0)}, Z=${hud.pos_z.toFixed(0)}`
-                    : 'Установите DLL ниже и запустите American Truck Simulator или Euro Truck Simulator 2.'}
+                    ? tr(lang, `Источник: ${hud.source_name} · Координаты X=${hud.pos_x.toFixed(0)}, Z=${hud.pos_z.toFixed(0)}`, `Source: ${hud.source_name} · Coords X=${hud.pos_x.toFixed(0)}, Z=${hud.pos_z.toFixed(0)}`)
+                    : tr(lang, 'Установите DLL ниже и запустите American Truck Simulator или Euro Truck Simulator 2.', 'Install the DLL below and launch American Truck Simulator or Euro Truck Simulator 2.')}
                 </div>
               </div>
             </div>
@@ -1196,16 +1196,16 @@
               onclick={() => (section = 'mode')}
               class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs cursor-pointer shrink-0"
             >
-              Далее: Режим →
+              {tr(lang, 'Далее: Режим →', 'Next: Mode →')}
             </button>
           </div>
 
           <!-- Game Installs -->
           <div class="space-y-2.5">
             <div class="flex items-center justify-between">
-              <h3 class="text-xs font-bold uppercase tracking-wider text-zinc-400">Установленные игры</h3>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-zinc-400">{tr(lang, 'Установленные игры', 'Installed Games')}</h3>
               <button onclick={refreshPlugins} class="text-xs text-amber-400 hover:underline cursor-pointer">
-                Обновить список
+                {tr(lang, 'Обновить список', 'Refresh list')}
               </button>
             </div>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1214,11 +1214,11 @@
                   <div class="flex items-center justify-between">
                     <span class="font-bold text-sm">{item.game === 'ATS' ? 'American Truck Simulator' : 'Euro Truck Simulator 2'}</span>
                     <span class="text-[11px] px-2 py-0.5 rounded-full {item.dll_installed ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}">
-                      {item.dll_installed ? 'Плагин OK' : 'Не установлен'}
+                      {item.dll_installed ? tr(lang, 'Плагин OK', 'Plugin OK') : tr(lang, 'Не установлен', 'Not installed')}
                     </span>
                   </div>
                   <div class="text-[11px] text-zinc-400 break-all">
-                    {item.game_dir ?? 'Папка не найдена — укажите путь вручную'}
+                    {item.game_dir ?? tr(lang, 'Папка не найдена — укажите путь вручную', 'Folder not found — specify path manually')}
                   </div>
                   <div class="flex gap-1.5">
                     <input
@@ -1230,7 +1230,7 @@
                       onclick={() => saveGamePath(item.game)}
                       class="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] cursor-pointer"
                     >
-                      Сохранить
+                      {tr(lang, 'Сохранить', 'Save')}
                     </button>
                   </div>
                   <button
@@ -1239,7 +1239,7 @@
                       ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'
                       : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'}"
                   >
-                    {item.dll_installed ? 'Переустановить draggy-scs-telemetry.dll' : 'Установить draggy-scs-telemetry.dll'}
+                    {item.dll_installed ? tr(lang, 'Переустановить draggy-scs-telemetry.dll', 'Reinstall draggy-scs-telemetry.dll') : tr(lang, 'Установить draggy-scs-telemetry.dll', 'Install draggy-scs-telemetry.dll')}
                   </button>
                 </div>
               {/each}
@@ -1252,7 +1252,7 @@
               onclick={() => (showMockTools = !showMockTools)}
               class="text-xs text-zinc-500 hover:text-zinc-300 cursor-pointer"
             >
-              {showMockTools ? '▾ Скрыть симулятор без игры (Mock)' : '▸ Тестировать без запуска игры (Mock-симулятор)'}
+              {showMockTools ? tr(lang, '▾ Скрыть симулятор без игры (Mock)', '▾ Hide mock simulator') : tr(lang, '▸ Тестировать без запуска игры (Mock-симулятор)', '▸ Test without launching game (Mock simulator)')}
             </button>
             {#if showMockTools}
               <div class="mt-2.5 flex gap-2 text-xs">
@@ -1262,7 +1262,7 @@
                     ? 'bg-amber-500/20 border-amber-500 text-amber-300'
                     : 'bg-zinc-900 border-zinc-800 text-zinc-400'}"
                 >
-                  Реальная игра
+                  {tr(lang, 'Реальная игра', 'Real Game')}
                 </button>
                 <button
                   onclick={() => setMock('drag')}
@@ -1270,7 +1270,7 @@
                     ? 'bg-amber-500/20 border-amber-500 text-amber-300'
                     : 'bg-zinc-900 border-zinc-800 text-zinc-400'}"
                 >
-                  Mock Drag 402м
+                  {tr(lang, 'Mock Drag 402м', 'Mock Drag 402m')}
                 </button>
                 <button
                   onclick={() => setMock('circuit')}
@@ -1278,7 +1278,7 @@
                     ? 'bg-amber-500/20 border-amber-500 text-amber-300'
                     : 'bg-zinc-900 border-zinc-800 text-zinc-400'}"
                 >
-                  Mock Кольцо
+                  {tr(lang, 'Mock Кольцо', 'Mock Circuit')}
                 </button>
               </div>
             {/if}
@@ -1291,7 +1291,7 @@
           <div>
             <h2 class="text-xl font-black">{tr(lang, 'Шаг 2 · Формат заезда', 'Step 2 · Session Mode')}</h2>
             <p class="text-xs text-zinc-400 mt-1">
-              Выберите одиночный заезд (сервер не нужен) или создайте/войдите в комнату для гонок с друзьями.
+              {tr(lang, 'Выберите одиночный заезд (сервер не нужен) или создайте/войдите в комнату для гонок с друзьями.', 'Choose Solo (no server needed) or create/join a room to race with friends.')}
             </p>
           </div>
 
@@ -1314,7 +1314,7 @@
               </div>
             </label>
             <label class="space-y-1">
-              <span class="text-zinc-400">Авто / ТС {hud?.detected_vehicle ? '(автоопределено из игры)' : '(подпись в таблице)'}</span>
+              <span class="text-zinc-400">{tr(lang, 'Авто / ТС', 'Vehicle')} {hud?.detected_vehicle ? tr(lang, '(автоопределено из игры)', '(auto-detected from game)') : tr(lang, '(подпись в таблице)', '(label in standings)')}</span>
               <input
                 bind:value={truckLabel}
                 class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 focus:border-amber-500 outline-none"
@@ -1405,7 +1405,7 @@
                     ? 'bg-emerald-500 text-zinc-950'
                     : 'bg-zinc-950 text-zinc-400 border border-zinc-800 hover:text-zinc-200'}"
                 >
-                  🌐 P2P-комната (без сервера и Radmin)
+                  🌐 {tr(lang, 'P2P-комната (без сервера и Radmin)', 'P2P Room (no server or VPN)')}
                 </button>
                 <button
                   onclick={() => (mpRole = 'join')}
@@ -1413,7 +1413,7 @@
                     ? 'bg-amber-500 text-zinc-950'
                     : 'bg-zinc-950 text-zinc-400 border border-zinc-800 hover:text-zinc-200'}"
                 >
-                  🖥️ Свой сервер / VPS
+                  🖥️ {tr(lang, 'Свой сервер / VPS', 'Custom Server / VPS')}
                 </button>
                 <button
                   onclick={() => (mpRole = 'host')}
@@ -1421,7 +1421,7 @@
                     ? 'bg-amber-500 text-zinc-950'
                     : 'bg-zinc-950 text-zinc-400 border border-zinc-800 hover:text-zinc-200'}"
                 >
-                  🏠 Локальный LAN-сервер
+                  🏠 {tr(lang, 'Локальный LAN-сервер', 'Local LAN Server')}
                 </button>
               </div>
 
@@ -1430,19 +1430,19 @@
                   <!-- P2P Host -->
                   <div class="p-4 rounded-xl bg-zinc-950 border border-emerald-500/30 space-y-3">
                     <div>
-                      <div class="font-bold text-sm text-emerald-400">Создать P2P-комнату (Хост)</div>
+                      <div class="font-bold text-sm text-emerald-400">{tr(lang, 'Создать P2P-комнату (Хост)', 'Create P2P Room (Host)')}</div>
                       <p class="text-[11px] text-zinc-400 mt-0.5">
-                        Работает напрямую через <code class="text-emerald-300">iroh</code> (QUIC + авто-пробитие NAT + резервный Relay). Radmin и проброс портов не нужны!
+                        {tr(lang, 'Работает напрямую через', 'Works directly over')} <code class="text-emerald-300">iroh</code> {tr(lang, '(QUIC + авто-пробитие NAT + резервный Relay). Radmin и проброс портов не нужны!', '(QUIC + NAT traversal + relay fallback). No VPN or port forwarding needed!')}
                       </p>
                     </div>
                     <div class="grid grid-cols-2 gap-2">
                       <label class="space-y-1">
-                        <span class="text-zinc-400">Код комнаты</span>
+                        <span class="text-zinc-400">{tr(lang, 'Код комнаты', 'Room Code')}</span>
                         <input bind:value={roomCode} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 uppercase font-mono" />
                       </label>
                       <label class="space-y-1">
-                        <span class="text-zinc-400">Пароль (опц.)</span>
-                        <input type="password" bind:value={roomPassword} placeholder="Без пароля" class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800" />
+                        <span class="text-zinc-400">{tr(lang, 'Пароль (опц.)', 'Password (opt.)')}</span>
+                        <input type="password" bind:value={roomPassword} placeholder={tr(lang, 'Без пароля', 'No password')} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800" />
                       </label>
                     </div>
                     <button
@@ -1450,12 +1450,12 @@
                       disabled={p2pBusy}
                       class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer disabled:opacity-50"
                     >
-                      {p2pBusy ? 'Поднимаем P2P-узел...' : '🚀 Запустить P2P-комнату'}
+                      {p2pBusy ? tr(lang, 'Поднимаем P2P-узел...', 'Starting P2P node...') : tr(lang, '🚀 Запустить P2P-комнату', '🚀 Start P2P Room')}
                     </button>
 
                     {#if hud?.p2p_invite_code}
                       <div class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-2">
-                        <div class="text-[11px] font-bold text-emerald-300">✅ P2P-комната активна! Отправьте код другу:</div>
+                        <div class="text-[11px] font-bold text-emerald-300">✅ {tr(lang, 'P2P-комната активна! Отправьте код другу:', 'P2P room active! Share this invite code:')}</div>
                         <div class="flex gap-1.5">
                           <input
                             readonly
@@ -1466,7 +1466,7 @@
                             onclick={copyP2pInvite}
                             class="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer shrink-0"
                           >
-                            📋 Копировать
+                            📋 {tr(lang, 'Копировать', 'Copy')}
                           </button>
                         </div>
                       </div>
@@ -1476,13 +1476,13 @@
                   <!-- P2P Guest -->
                   <div class="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-3">
                     <div>
-                      <div class="font-bold text-sm text-sky-400">Войти в P2P-комнату друга</div>
+                      <div class="font-bold text-sm text-sky-400">{tr(lang, 'Войти в P2P-комнату друга', 'Join a Friend\'s P2P Room')}</div>
                       <p class="text-[11px] text-zinc-400 mt-0.5">
-                        Вставьте код <code class="text-sky-300">DRAGGY-P2P:...</code>, который скопировал хост.
+                        {tr(lang, 'Вставьте код', 'Paste the')} <code class="text-sky-300">DRAGGY-P2P:...</code> {tr(lang, 'который скопировал хост.', 'code copied by the host.')}
                       </p>
                     </div>
                     <label class="block space-y-1">
-                      <span class="text-zinc-400">Код приглашения от хоста</span>
+                      <span class="text-zinc-400">{tr(lang, 'Код приглашения от хоста', 'Host Invite Code')}</span>
                       <textarea
                         bind:value={p2pInviteInput}
                         rows="3"
@@ -1491,33 +1491,33 @@
                       ></textarea>
                     </label>
                     <label class="block space-y-1">
-                      <span class="text-zinc-400">Пароль комнаты (если задан хостом)</span>
-                      <input type="password" bind:value={roomPassword} placeholder="Оставьте пустым" class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800" />
+                      <span class="text-zinc-400">{tr(lang, 'Пароль комнаты (если задан хостом)', 'Room Password (if set by host)')}</span>
+                      <input type="password" bind:value={roomPassword} placeholder={tr(lang, 'Оставьте пустым', 'Leave empty')} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800" />
                     </label>
                     <button
                       onclick={joinP2pRoom}
                       disabled={p2pBusy}
                       class="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold cursor-pointer disabled:opacity-50"
                     >
-                      {p2pBusy ? 'Подключение по P2P...' : '🔗 Подключиться к другу'}
+                      {p2pBusy ? tr(lang, 'Подключение по P2P...', 'Connecting via P2P...') : tr(lang, '🔗 Подключиться к другу', '🔗 Connect to Friend')}
                     </button>
                   </div>
                 </div>
               {:else if mpRole === 'host'}
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                   <label class="space-y-1">
-                    <span class="text-zinc-400">Код комнаты</span>
+                    <span class="text-zinc-400">{tr(lang, 'Код комнаты', 'Room Code')}</span>
                     <input
                       bind:value={roomCode}
                       class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 uppercase font-mono"
                     />
                   </label>
                   <label class="space-y-1">
-                    <span class="text-zinc-400">Пароль комнаты (необязательно)</span>
+                    <span class="text-zinc-400">{tr(lang, 'Пароль комнаты (необязательно)', 'Room Password (optional)')}</span>
                     <input
                       type="password"
                       bind:value={roomPassword}
-                      placeholder="Без пароля"
+                      placeholder={tr(lang, 'Без пароля', 'No password')}
                       class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 font-mono"
                     />
                   </label>
@@ -1526,41 +1526,41 @@
                       onclick={hostCreateRoom}
                       class="flex-1 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer"
                     >
-                      {connectedRoom ? 'Переподключиться' : 'Создать комнату'}
+                      {connectedRoom ? tr(lang, 'Переподключиться', 'Reconnect') : tr(lang, 'Создать комнату', 'Create Room')}
                     </button>
                     {#if localServerRunning}
                       <button
                         onclick={stopLocalServer}
                         class="px-3 py-2 rounded-lg bg-red-500/20 text-red-300 border border-red-500/30 cursor-pointer"
                       >
-                        Стоп
+                        {tr(lang, 'Стоп', 'Stop')}
                       </button>
                     {/if}
                   </div>
                 </div>
                 {#if localServerAddr}
                   <p class="text-[11px] text-emerald-400">
-                    Сервер запущен на порту <code class="bg-zinc-950 px-1.5 py-0.5 rounded">7878</code>. Друзья могут подключиться по вашему IP (или Radmin/ZeroTier): <code class="bg-zinc-950 px-1.5 py-0.5 rounded">ws://&lt;ВАШ_IP&gt;:7878/ws</code>
+                    {tr(lang, 'Сервер запущен на порту', 'Server running on port')} <code class="bg-zinc-950 px-1.5 py-0.5 rounded">7878</code>. {tr(lang, 'Друзья могут подключиться по вашему IP (или Radmin/ZeroTier):', 'Friends can connect via your IP (or LAN/VPN):')} <code class="bg-zinc-950 px-1.5 py-0.5 rounded">ws://&lt;IP&gt;:7878/ws</code>
                   </p>
                 {/if}
               {:else}
                 <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
                   <label class="md:col-span-2 space-y-1">
-                    <span class="text-zinc-400">Адрес сервера (сохраняется автоматически)</span>
+                    <span class="text-zinc-400">{tr(lang, 'Адрес сервера (сохраняется автоматически)', 'Server URL (auto-saved)')}</span>
                     <input
                       bind:value={serverUrl}
                       class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 font-mono"
                     />
                   </label>
                   <label class="space-y-1">
-                    <span class="text-zinc-400">Код комнаты</span>
+                    <span class="text-zinc-400">{tr(lang, 'Код комнаты', 'Room Code')}</span>
                     <input
                       bind:value={roomCode}
                       class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 uppercase font-mono"
                     />
                   </label>
                   <label class="space-y-1">
-                    <span class="text-zinc-400">Пароль (если есть)</span>
+                    <span class="text-zinc-400">{tr(lang, 'Пароль (если есть)', 'Password (if any)')}</span>
                     <input
                       type="password"
                       bind:value={roomPassword}
@@ -1574,14 +1574,14 @@
                     onclick={joinExistingRoom}
                     class="px-5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer"
                   >
-                    Войти в комнату
+                    {tr(lang, 'Войти в комнату', 'Join Room')}
                   </button>
                   {#if connectedRoom}
                     <button
                       onclick={disconnectRoom}
                       class="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
                     >
-                      Выйти
+                      {tr(lang, 'Выйти', 'Leave')}
                     </button>
                   {/if}
                 </div>
@@ -1740,7 +1740,7 @@
             <div>
               <h2 class="text-xl font-black">{tr(lang, 'Шаг 3 · Трасса и параметры', 'Step 3 · Track & Setup')}</h2>
               <p class="text-xs text-zinc-400 mt-1">
-                Поставьте быстрый Drag прямо перед собой, выберите сохранённую трассу или разметьте новую в игре.
+                {tr(lang, 'Поставьте быстрый Drag прямо перед собой, выберите сохранённую трассу или разметьте новую в игре.', 'Place a Quick Drag straight ahead, pick a saved track, or record a new one in-game.')}
               </p>
             </div>
             {#if step3Ready}
@@ -1748,7 +1748,7 @@
                 onclick={() => (section = 'race')}
                 class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs cursor-pointer"
               >
-                Перейти к заезду →
+                {tr(lang, 'Перейти к заезду →', 'Go to Race →')}
               </button>
             {/if}
           </div>
@@ -1756,10 +1756,10 @@
           <!-- Sub-tabs -->
           <div class="flex flex-wrap gap-2 text-xs">
             {#each [
-              ['quick_drag', '⚡ Быстрый Drag перед собой'],
-              ['free_dragy', '🚀 Свободный Dragy / Roll'],
-              ['saved', `📍 Мои трассы (${userTracks.length})`],
-              ['record', '✏️ Разметить новую трассу']
+              ['quick_drag', tr(lang, '⚡ Быстрый Drag перед собой', '⚡ Quick Drag Ahead')],
+              ['free_dragy', tr(lang, '🚀 Свободный Dragy / Roll', '🚀 Free Dragy / Roll')],
+              ['saved', `${tr(lang, '📍 Мои трассы', '📍 My Tracks')} (${userTracks.length})`],
+              ['record', tr(lang, '✏️ Разметить новую трассу', '✏️ Record New Track')]
             ] as [id, label]}
               <button
                 onclick={() => (trackTab = id as TrackSubTab)}
@@ -1777,35 +1777,35 @@
               <div>
                 <h3 class="text-base font-bold">🚀 {tr(lang, 'Свободный режим Free Dragy / Roll (без ворот)', 'Free Dragy / Roll Mode (no gates)')}</h3>
                 <p class="text-xs text-zinc-400 mt-1">
-                  Едьте по любой дороге (прямой или извилистой) — ворота не нужны!
+                  {tr(lang, 'Едьте по любой дороге (прямой или извилистой) — ворота не нужны!', 'Drive on any road (straight or winding) — no gates needed!')}
                 </p>
               </div>
               <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                 <div class="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                  <div class="font-bold text-amber-400">🏁 Старт с места</div>
+                  <div class="font-bold text-amber-400">🏁 {tr(lang, 'Старт с места', 'Standing Start')}</div>
                   <p class="text-zinc-400">
-                    Остановитесь до <code class="text-emerald-400">STAGED</code> и жмите газ: замеряются <strong>0–60 / 0–100</strong>, <strong>60ft</strong>, <strong>1/8</strong>, <strong>1/4</strong>, <strong>1/2 мили</strong> и <strong>1 км</strong>!
+                    {tr(lang, 'Остановитесь до', 'Come to a stop until')} <code class="text-emerald-400">STAGED</code> {tr(lang, 'и жмите газ: замеряются', 'then launch: measures')} <strong>0–60 / 0–100</strong>, <strong>60ft</strong>, <strong>1/8</strong>, <strong>1/4</strong>, <strong>1/2 mi</strong> {tr(lang, 'и', 'and')} <strong>1 km</strong>!
                   </p>
                 </div>
                 <div class="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                  <div class="font-bold text-sky-400">⚡ С хода (Roll-On)</div>
+                  <div class="font-bold text-sky-400">⚡ {tr(lang, 'С хода (Roll-On)', 'Roll-On Acceleration')}</div>
                   <p class="text-zinc-400">
-                    Без остановки: автоматически ловятся <strong>40–80 MPH</strong>, <strong>60–100 KM/H</strong>, <strong>100–200 KM/H</strong> и <strong>60–130 MPH</strong>!
+                    {tr(lang, 'Без остановки: автоматически ловятся', 'No stopping required: automatically captures')} <strong>40–80 MPH</strong>, <strong>60–100 KM/H</strong>, <strong>100–200 KM/H</strong> {tr(lang, 'и', 'and')} <strong>60–130 MPH</strong>!
                   </p>
                 </div>
                 <div class="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                  <div class="font-bold text-rose-400">🛑 Торможение</div>
+                  <div class="font-bold text-rose-400">🛑 {tr(lang, 'Торможение', 'Braking Test')}</div>
                   <p class="text-zinc-400">
-                    Резко затормозите со <strong>100 KM/H</strong> или <strong>60 MPH</strong> до нуля — DRAGGY замерит время и тормозной путь в метрах!
+                    {tr(lang, 'Резко затормозите со', 'Brake hard from')} <strong>100 KM/H</strong> {tr(lang, 'или', 'or')} <strong>60 MPH</strong> {tr(lang, 'до нуля — DRAGGY замерит время и тормозной путь в метрах!', 'to 0 — DRAGGY measures braking time and stopping distance in meters!')}
                   </p>
                 </div>
               </div>
               <div class="flex flex-wrap items-center gap-2 text-xs">
-                <span class="text-zinc-400">Финиш с места:</span>
+                <span class="text-zinc-400">{tr(lang, 'Финиш с места:', 'Standing distance:')}</span>
                 {#each [
-                  [402.336, '402 м (1/4 mi)'],
-                  [804.672, '804 м (1/2 mi)'],
-                  [1000, '1000 м (1 км)'],
+                  [402.336, tr(lang, '402 м (1/4 mi)', '402 m (1/4 mi)')],
+                  [804.672, tr(lang, '804 м (1/2 mi)', '804 m (1/2 mi)')],
+                  [1000, tr(lang, '1000 м (1 км)', '1000 m (1 km)')],
                 ] as [d, lbl]}
                   <button
                     onclick={() => (freeDragyDistanceM = d as number)}
@@ -1821,7 +1821,7 @@
                 onclick={() => startFreeDragy()}
                 class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs cursor-pointer"
               >
-                Запустить Free Dragy и перейти к приборам →
+                {tr(lang, 'Запустить Free Dragy и перейти к приборам →', 'Start Free Dragy & Open Telemetry →')}
               </button>
             </div>
           {:else if trackTab === 'quick_drag'}
@@ -1830,15 +1830,15 @@
                 <div>
                   <h3 class="text-base font-bold">{tr(lang, 'Быстрый Drag строго по вашему курсу', 'Quick Drag Straight Ahead')}</h3>
                   <p class="text-xs text-zinc-400 mt-1">
-                    Встаньте на прямой дороге в игре и выберите дистанцию — DRAGGY поставит зону старта под вами, а финишную линию строго впереди. Просто трогайтесь с места!
+                    {tr(lang, 'Встаньте на прямой дороге в игре и выберите дистанцию — DRAGGY поставит зону старта под вами, а финишную линию строго впереди. Просто трогайтесь с места!', 'Stop on a straight road in-game and choose a distance — DRAGGY places the start zone under you and the finish line straight ahead. Just launch!')}
                   </p>
                 </div>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                   {#each [
-                    [200, '200 м'],
-                    [402.336, '402 м (1/4 mi)'],
-                    [804.672, '804 м (1/2 mi)'],
-                    [1000, '1000 м (1 км)']
+                    [200, tr(lang, '200 м', '200 m')],
+                    [402.336, tr(lang, '402 м (1/4 mi)', '402 m (1/4 mi)')],
+                    [804.672, tr(lang, '804 м (1/2 mi)', '804 m (1/2 mi)')],
+                    [1000, tr(lang, '1000 м (1 км)', '1000 m (1 km)')]
                   ] as [d, lbl]}
                     <button
                       onclick={() => createDragAhead(d as number)}
@@ -1849,7 +1849,7 @@
                   {/each}
                 </div>
                 <div class="flex items-center gap-2 text-xs">
-                  <span class="text-zinc-400">Своя дистанция (м):</span>
+                  <span class="text-zinc-400">{tr(lang, 'Своя дистанция (м):', 'Custom distance (m):')}</span>
                   <input
                     type="number"
                     bind:value={dragAheadDistM}
@@ -1862,7 +1862,7 @@
                     onclick={() => createDragAhead()}
                     class="px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold cursor-pointer"
                   >
-                    Поставить финиш
+                    {tr(lang, 'Поставить финиш', 'Set Finish')}
                   </button>
                 </div>
               </div>
@@ -1887,18 +1887,19 @@
                 truckZ={hud?.pos_z ?? 0}
                 headingRad={hud?.heading_rad ?? 0}
                 showTruck={hud?.connected_telemetry ?? false}
+                {lang}
                 onSave={saveTrackFromEditor}
                 onCancel={() => (editingTrack = null)}
               />
             {:else}
               <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-4">
                 <div class="flex items-center justify-between">
-                  <span class="text-xs font-bold text-zinc-300">Сохранённые трассы ({userTracks.length})</span>
+                  <span class="text-xs font-bold text-zinc-300">{tr(lang, 'Сохранённые трассы', 'Saved Tracks')} ({userTracks.length})</span>
                   <button
                     onclick={() => (showImportJson = !showImportJson)}
                     class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
                   >
-                    {showImportJson ? 'Скрыть импорт' : '+ Импорт кода / JSON'}
+                    {showImportJson ? tr(lang, 'Скрыть импорт', 'Hide Import') : tr(lang, '+ Импорт кода / JSON', '+ Import Code / JSON')}
                   </button>
                 </div>
 
@@ -1907,21 +1908,21 @@
                     <textarea
                       bind:value={importJsonText}
                       rows="4"
-                      placeholder="Вставьте код DRAGGY1:... или JSON трассы от друга..."
+                      placeholder={tr(lang, 'Вставьте код DRAGGY1:... или JSON трассы от друга...', 'Paste a DRAGGY1:... share code or track JSON...')}
                       class="w-full p-2 rounded bg-zinc-900 border border-zinc-800 font-mono text-[11px]"
                     ></textarea>
                     <button
                       onclick={importTrackFromJson}
                       class="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer"
                     >
-                      Импортировать и сохранить
+                      {tr(lang, 'Импортировать и сохранить', 'Import & Save')}
                     </button>
                   </div>
                 {/if}
 
                 {#if userTracks.length === 0}
                   <p class="text-xs text-zinc-400">
-                    У вас пока нет сохранённых трасс. Перейдите во вкладку <strong>«Разметить новую трассу»</strong> или импортируйте JSON!
+                    {tr(lang, 'У вас пока нет сохранённых трасс. Перейдите во вкладку «Разметить новую трассу» или импортируйте JSON!', 'You have no saved tracks yet. Go to "Record New Track" or import JSON!')}
                   </p>
                 {:else}
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1932,21 +1933,21 @@
                         <div class="min-w-0">
                           <div class="font-bold text-sm truncate">{t.name}</div>
                           <div class="text-[11px] text-zinc-400">
-                            {t.mode === 'drag' ? 'Drag' : `Кольцо · ${t.laps} кр.`} · {t.gates.length} ворот
+                            {t.mode === 'drag' ? 'Drag' : tr(lang, `Кольцо · ${t.laps} кр.`, `Circuit · ${t.laps} laps`)} · {t.gates.length} {tr(lang, 'ворот', 'gates')}
                           </div>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
                           <button
                             onclick={() => copyTrackShareCode(t)}
                             class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-sky-300 text-xs cursor-pointer"
-                            title="Скопировать короткий код трассы для отправки другу"
+                            title={tr(lang, 'Скопировать короткий код трассы для отправки другу', 'Copy short track share code')}
                           >
-                            🔗 Код
+                            🔗 {tr(lang, 'Код', 'Code')}
                           </button>
                           <button
                             onclick={() => (editingTrack = t)}
                             class="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-300 text-xs cursor-pointer"
-                            title="Редактировать точки и регламент"
+                            title={tr(lang, 'Редактировать точки и регламент', 'Edit gates & regulations')}
                           >
                             ✏️
                           </button>
@@ -1956,12 +1957,12 @@
                               ? 'bg-emerald-500 text-zinc-950'
                               : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'}"
                           >
-                            {hud?.track_name === t.name ? 'Выбрана' : 'Выбрать'}
+                            {hud?.track_name === t.name ? tr(lang, 'Выбрана', 'Active') : tr(lang, 'Выбрать', 'Load')}
                           </button>
                           <button
                             onclick={() => deleteTrack(t.id)}
                             class="px-2 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white text-xs cursor-pointer"
-                            title="Удалить трассу"
+                            title={tr(lang, 'Удалить трассу', 'Delete track')}
                           >
                             🗑
                           </button>
@@ -1977,22 +1978,22 @@
             <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-4">
               <div class="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
                 <label class="col-span-2 space-y-1">
-                  <span class="text-zinc-400">Название трассы</span>
+                  <span class="text-zinc-400">{tr(lang, 'Название трассы', 'Track Name')}</span>
                   <input bind:value={recName} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800" />
                 </label>
                 <label class="space-y-1">
-                  <span class="text-zinc-400">Режим</span>
+                  <span class="text-zinc-400">{tr(lang, 'Режим', 'Mode')}</span>
                   <select bind:value={recMode} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800">
-                    <option value="circuit">Кольцо (Circuit)</option>
-                    <option value="drag">Драг (A → B)</option>
+                    <option value="circuit">{tr(lang, 'Кольцо (Circuit)', 'Circuit')}</option>
+                    <option value="drag">{tr(lang, 'Драг (A → B)', 'Drag (A → B)')}</option>
                   </select>
                 </label>
                 <label class="space-y-1">
-                  <span class="text-zinc-400">Кругов</span>
+                  <span class="text-zinc-400">{tr(lang, 'Кругов', 'Laps')}</span>
                   <input type="number" bind:value={recLaps} min="1" max="999" disabled={recMode === 'drag'} class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 disabled:opacity-40" />
                 </label>
                 <label class="space-y-1">
-                  <span class="text-zinc-400">Ширина (м)</span>
+                  <span class="text-zinc-400">{tr(lang, 'Ширина (м)', 'Width (m)')}</span>
                   <input type="number" bind:value={recWidth} min="5" max="100" class="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800" />
                 </label>
               </div>
@@ -2000,36 +2001,36 @@
               <div class="flex flex-wrap gap-2 text-xs">
                 {#if !recActive}
                   <button onclick={startRecording} class="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 font-bold cursor-pointer">
-                    Начать разметку
+                    {tr(lang, 'Начать разметку', 'Start Recording')}
                   </button>
                 {:else}
                   {#if recMode === 'drag'}
                     <button onclick={recorderSetStartZone} class="px-3 py-2 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 font-semibold cursor-pointer">
-                      Задать зону старта
+                      {tr(lang, 'Задать зону старта', 'Set Start Zone')}
                     </button>
                   {/if}
                   <button onclick={recorderAddGate} class="px-4 py-2 rounded-xl bg-emerald-500 text-zinc-950 font-bold cursor-pointer">
-                    + Поставить ворота ({recGateCount}) · F10
+                    + {tr(lang, 'Поставить ворота', 'Place Gate')} ({recGateCount}) · F10
                   </button>
                   {#if recGateCount > 0}
                     <button onclick={recorderUndo} class="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer">
-                      Отменить последние
+                      {tr(lang, 'Отменить последние', 'Undo Last')}
                     </button>
                   {/if}
                   <button onclick={recorderFinish} class="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 font-bold cursor-pointer">
-                    Завершить и сохранить
+                    {tr(lang, 'Завершить и сохранить', 'Finish & Save')}
                   </button>
                   <button onclick={recorderCancel} class="px-3 py-2 rounded-xl bg-red-500/15 border border-red-500/30 text-red-300 cursor-pointer">
-                    Отмена
+                    {tr(lang, 'Отмена', 'Cancel')}
                   </button>
                 {/if}
               </div>
 
               <div class="flex flex-col md:flex-row gap-4 items-center">
                 <div class="flex-1 space-y-1.5 text-xs text-zinc-400">
-                  <p>1. Линия ворот строится <strong>от центра авто</strong> (половина влево, половина вправо).</p>
-                  <p>2. В режиме <strong>Кольцо</strong>: 1-е ворота (<code class="text-emerald-400">S/F</code>) = Старт и Финиш, 2-е и далее = сектора.</p>
-                  <p>3. Нажимайте <code class="text-amber-300">F10</code> прямо за рулём в игре, не сворачивая ATS/ETS2.</p>
+                  <p>1. {tr(lang, 'Линия ворот строится от центра авто (половина влево, половина вправо).', 'Gate lines are centered on your vehicle (half left, half right).')}</p>
+                  <p>2. {tr(lang, 'В режиме Кольцо: 1-е ворота (S/F) = Старт и Финиш, 2-е и далее = сектора.', 'In Circuit mode: Gate 1 (S/F) = Start/Finish, subsequent gates = sectors.')}</p>
+                  <p>3. {tr(lang, 'Нажимайте F10 прямо за рулём в игре, не сворачивая ATS/ETS2.', 'Press F10 while driving without minimizing ATS/ETS2.')}</p>
                 </div>
                 {#if hud}
                   <TrackMiniMap
@@ -2053,11 +2054,11 @@
           <!-- Race Control Bar -->
           <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div class="text-base font-black">{hud?.track_name ?? 'Трасса не выбрана'}</div>
+              <div class="text-base font-black">{hud?.track_name ?? tr(lang, 'Трасса не выбрана', 'No track selected')}</div>
               <div class="text-xs text-zinc-400">
-                Статус: <strong class="text-emerald-400 uppercase">{formatRaceState(hud?.race_state)}</strong>
+                {tr(lang, 'Статус:', 'Status:')} <strong class="text-emerald-400 uppercase">{formatRaceState(hud?.race_state, lang)}</strong>
                 {#if hud?.track_mode === 'circuit'}
-                  · Круг {hud.current_lap}/{hud.total_laps}
+                  · {tr(lang, 'Круг', 'Lap')} {hud.current_lap}/{hud.total_laps}
                 {/if}
               </div>
             </div>
@@ -2068,12 +2069,12 @@
                   onclick={resetRace}
                   class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold cursor-pointer"
                 >
-                  🔄 Сбросить Free Dragy
+                  🔄 {tr(lang, 'Сбросить Free Dragy', 'Reset Free Dragy')}
                 </button>
               {:else if canControlRace}
                 {#if hud?.track_mode === 'circuit'}
                   <div class="flex items-center gap-1.5 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1">
-                    <span class="text-zinc-400">Кругов:</span>
+                    <span class="text-zinc-400">{tr(lang, 'Кругов:', 'Laps:')}</span>
                     <input
                       type="number"
                       bind:value={activeLaps}
@@ -2090,17 +2091,17 @@
                   onclick={startCountdown}
                   class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold cursor-pointer"
                 >
-                  🚦 Светофор 5с
+                  🚦 {tr(lang, 'Светофор 5с', '5s Lights')}
                 </button>
                 <button
                   onclick={resetRace}
                   class="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold cursor-pointer"
                 >
-                  {connectedRoom ? '🔄 Сбросить заезд (для всех)' : '🔄 Сбросить заезд'}
+                  {connectedRoom ? tr(lang, '🔄 Сбросить заезд (для всех)', '🔄 Reset Race (All)') : tr(lang, '🔄 Сбросить заезд', '🔄 Reset Race')}
                 </button>
               {:else}
                 <span class="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-400">
-                  👑 Стартом и сбросом управляет Админ комнаты
+                  👑 {tr(lang, 'Стартом и сбросом управляет Админ или Судья комнаты', 'Start & reset controlled by Room Admin or Judge')}
                 </span>
               {/if}
             </div>
@@ -2109,19 +2110,15 @@
           {#if hud?.track_mode === 'free_dragy'}
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
               <div class="p-3 rounded-xl bg-zinc-900/70 border border-emerald-500/25">
-                <div class="font-bold text-emerald-400">🏁 С места (0–60 / 0–100 / 1/4 мили)</div>
+                <div class="font-bold text-emerald-400">🏁 {tr(lang, 'С места (0–60 / 0–100 / 1/4 мили)', 'Standing Start (0–60 / 0–100 / 1/4 mi)')}</div>
                 <p class="text-zinc-400 mt-1">
-                  Остановитесь до <strong class="text-zinc-200">0</strong> — статус станет <code class="text-amber-300">STAGED</code>.
-                  Жмите газ: секундомер сам остановится ровно на <strong class="text-zinc-200">402 м (1/4 мили)</strong> и сохранит результат.
+                  {tr(lang, 'Остановитесь до 0 — статус станет STAGED. Жмите газ: секундомер сам остановится ровно на 402 м (1/4 мили) и сохранит результат.', 'Stop completely until status shows STAGED. Hit the throttle: the timer stops automatically at 402 m (1/4 mi) and saves the result.')}
                 </p>
               </div>
               <div class="p-3 rounded-xl bg-zinc-900/70 border border-sky-500/25">
-                <div class="font-bold text-sky-400">⚡ С хода / с разгона (Roll)</div>
+                <div class="font-bold text-sky-400">⚡ {tr(lang, 'С хода / с разгона (Roll)', 'Rolling Start (Roll-On)')}</div>
                 <p class="text-zinc-400 mt-1">
-                  Останавливаться <strong class="text-zinc-200">не нужно</strong>! Сбросьте скорость ниже
-                  <strong class="text-zinc-200">40 MPH</strong> (<strong class="text-zinc-200">60 KM/H</strong>),
-                  затем жмите газ в пол — замер начнётся сам и зафиксируется на
-                  <strong class="text-zinc-200">80 MPH</strong> (<strong class="text-zinc-200">100 KM/H</strong>).
+                  {tr(lang, 'Останавливаться не нужно! Сбросьте скорость ниже 40 MPH (60 KM/H), затем жмите газ в пол — замер начнётся сам и зафиксируется на 80 MPH (100 KM/H).', 'No need to stop! Slow below 40 MPH (60 KM/H), then floor it — the timer triggers automatically and records 80 MPH (100 KM/H).')}
                 </p>
               </div>
             </div>
@@ -2130,17 +2127,17 @@
           <!-- Live Telemetry + MiniMap Row -->
           <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-center">
             <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-center">
-              <div class="text-[10px] text-zinc-400 uppercase">Скорость</div>
+              <div class="text-[10px] text-zinc-400 uppercase">{tr(lang, 'Скорость', 'Speed')}</div>
               <div class="text-3xl font-black tabular-nums text-amber-400">{Math.round(spd.value)}</div>
               <div class="text-[11px] text-zinc-500">{spd.unit}</div>
             </div>
             <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-center">
-              <div class="text-[10px] text-zinc-400 uppercase">Передача</div>
+              <div class="text-[10px] text-zinc-400 uppercase">{tr(lang, 'Передача', 'Gear')}</div>
               <div class="text-3xl font-black tabular-nums">G{hud?.gear ?? 0}</div>
               <div class="text-[11px] text-zinc-500 tabular-nums">{Math.round(hud?.rpm ?? 0)} RPM</div>
             </div>
             <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-center">
-              <div class="text-[10px] text-zinc-400 uppercase">Таймер</div>
+              <div class="text-[10px] text-zinc-400 uppercase">{tr(lang, 'Таймер', 'Timer')}</div>
               <div class="text-2xl font-black tabular-nums text-emerald-400">{formatMs(hud?.elapsed_ms ?? 0)}</div>
               {#if hud?.ghost_delta_ms != null && (hud.race_state === 'racing' || hud.race_state === 'running')}
                 <div class="text-[11px] font-mono font-bold {hud.ghost_delta_ms <= 0 ? 'text-emerald-400' : 'text-red-400'}">
@@ -2179,11 +2176,11 @@
                 <thead class="text-zinc-500 border-b border-zinc-800">
                   <tr class="text-left">
                     <th class="py-1.5">#</th>
-                    <th>Гонщик</th>
-                    <th>Круг</th>
-                    <th>Отрыв</th>
-                    <th>Лучший круг</th>
-                    <th>Скорость</th>
+                    <th>{tr(lang, 'Гонщик', 'Driver')}</th>
+                    <th>{tr(lang, 'Круг', 'Lap')}</th>
+                    <th>{tr(lang, 'Отрыв', 'Gap')}</th>
+                    <th>{tr(lang, 'Лучший круг', 'Best Lap')}</th>
+                    <th>{tr(lang, 'Скорость', 'Speed')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2211,7 +2208,7 @@
                 <h3 class="text-sm font-bold text-amber-400">🚀 {tr(lang, 'Приборная панель Dragy', 'Dragy Performance Telemetry')} ({spd.unit})</h3>
                 {#if hud.track_mode === 'free_dragy'}
                   <span class="text-xs font-mono text-zinc-400">
-                    Дистанция: <strong class="text-amber-300">{Math.round(hud.free_dragy_dist_m ?? 0)} / {Math.round(hud.free_dragy_target_m ?? 402)} м</strong>
+                    {tr(lang, 'Дистанция:', 'Distance:')} <strong class="text-amber-300">{Math.round(hud.free_dragy_dist_m ?? 0)} / {Math.round(hud.free_dragy_target_m ?? 402)} {tr(lang, 'м', 'm')}</strong>
                   </span>
                 {/if}
               </div>
@@ -2239,7 +2236,7 @@
                   </div>
                 </div>
                 <div class="p-3 rounded-xl bg-zinc-950 border border-amber-500/30">
-                  <div class="text-[10px] text-amber-400 uppercase">1/4 mi (402 м)</div>
+                  <div class="text-[10px] text-amber-400 uppercase">{tr(lang, '1/4 mi (402 м)', '1/4 mi (402 m)')}</div>
                   <div class="text-xl font-black text-amber-300 mt-0.5">{formatMs(dm?.quarter_mile_ms)}</div>
                 </div>
                 <div class="p-3 rounded-xl bg-zinc-950 border border-sky-500/30">
@@ -2255,27 +2252,27 @@
                   </div>
                 </div>
                 <div class="p-3 rounded-xl bg-zinc-950 border border-rose-500/25">
-                  <div class="text-[10px] text-rose-400 uppercase">{spd.isMph ? 'Торможение 60–0' : 'Торможение 100–0'}</div>
+                  <div class="text-[10px] text-rose-400 uppercase">{spd.isMph ? tr(lang, 'Торможение 60–0', 'Braking 60–0') : tr(lang, 'Торможение 100–0', 'Braking 100–0')}</div>
                   <div class="text-lg font-bold text-rose-300 mt-0.5">
                     {#if spd.isMph && dm?.brake_60_0_mph_ms != null}
-                      {formatMs(dm.brake_60_0_mph_ms)} <span class="text-xs text-zinc-400">({(dm.brake_60_0_mph_m ?? 0).toFixed(1)}м)</span>
+                      {formatMs(dm.brake_60_0_mph_ms)} <span class="text-xs text-zinc-400">({(dm.brake_60_0_mph_m ?? 0).toFixed(1)}{tr(lang, 'м', 'm')})</span>
                     {:else if !spd.isMph && dm?.brake_100_0_kph_ms != null}
-                      {formatMs(dm.brake_100_0_kph_ms)} <span class="text-xs text-zinc-400">({(dm.brake_100_0_kph_m ?? 0).toFixed(1)}м)</span>
+                      {formatMs(dm.brake_100_0_kph_ms)} <span class="text-xs text-zinc-400">({(dm.brake_100_0_kph_m ?? 0).toFixed(1)}{tr(lang, 'м', 'm')})</span>
                     {:else}
                       --.--
                     {/if}
                   </div>
                 </div>
                 <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-                  <div class="text-[10px] text-zinc-400 uppercase">Макс. скорость</div>
+                  <div class="text-[10px] text-zinc-400 uppercase">{tr(lang, 'Макс. скорость', 'Max Speed')}</div>
                   <div class="text-lg font-bold text-emerald-300 mt-0.5">
                     {dm ? `${(spd.isMph ? dm.max_speed_kph * 0.621371 : dm.max_speed_kph).toFixed(1)} ${spd.unit}` : '--'}
                   </div>
                 </div>
                 <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-                  <div class="text-[10px] text-zinc-400 uppercase">Уклон ΔY</div>
+                  <div class="text-[10px] text-zinc-400 uppercase">{tr(lang, 'Уклон ΔY', 'Elevation ΔY')}</div>
                   <div class="text-lg font-bold text-zinc-200 mt-0.5">
-                    {dm ? `${dm.elevation_delta_m >= 0 ? '+' : ''}${dm.elevation_delta_m.toFixed(1)} м` : '--'}
+                    {dm ? `${dm.elevation_delta_m >= 0 ? '+' : ''}${dm.elevation_delta_m.toFixed(1)} ${tr(lang, 'м', 'm')}` : '--'}
                   </div>
                 </div>
               </div>
@@ -2288,10 +2285,10 @@
             <div class="flex items-center justify-between">
               <h3 class="text-sm font-bold">{tr(lang, 'Прохождение точек и итоговые результаты', 'Gate Splits & Final Results')}</h3>
               <div class="flex items-center gap-2 text-xs text-zinc-400">
-                <span>Отсечек: {hud?.gate_splits.length ?? 0} · {spd.unit}</span>
+                <span>{tr(lang, 'Отсечек:', 'Splits:')} {hud?.gate_splits.length ?? 0} · {spd.unit}</span>
                 {#if hud && hud.gate_splits.length > 0}
                   <button onclick={exportSplitsCsv} class="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer">
-                    Копировать CSV
+                    {tr(lang, 'Копировать CSV', 'Copy CSV')}
                   </button>
                 {/if}
               </div>
@@ -2302,13 +2299,13 @@
                 <table class="w-full text-xs tabular-nums">
                   <thead class="text-zinc-500 border-b border-zinc-800">
                     <tr class="text-left">
-                      <th class="py-1.5 pr-2">Гонщик</th>
-                      <th class="pr-2">Круг</th>
-                      <th class="pr-2">Точка</th>
-                      <th class="pr-2">Время от старта</th>
-                      <th class="pr-2">Время участка</th>
-                      <th class="pr-2">Скорость ({spd.unit})</th>
-                      <th>Передача</th>
+                      <th class="py-1.5 pr-2">{tr(lang, 'Гонщик', 'Driver')}</th>
+                      <th class="pr-2">{tr(lang, 'Круг', 'Lap')}</th>
+                      <th class="pr-2">{tr(lang, 'Точка', 'Gate')}</th>
+                      <th class="pr-2">{tr(lang, 'Время от старта', 'Elapsed')}</th>
+                      <th class="pr-2">{tr(lang, 'Время участка', 'Split')}</th>
+                      <th class="pr-2">{tr(lang, 'Скорость', 'Speed')} ({spd.unit})</th>
+                      <th>{tr(lang, 'Передача', 'Gear')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2332,25 +2329,25 @@
                     {#each hud.final_results as fin}
                       <tr class="bg-emerald-500/10 border-t-2 border-emerald-500/40 font-bold">
                         <td class="py-2 pr-2 text-emerald-300" title={(fin.invalid_reasons ?? []).join(' | ')}>
-                          ИТОГО · P{fin.position} {fin.name} {!fin.valid ? '⚠️' : ''}
+                          {tr(lang, 'ИТОГО', 'FINAL')} · P{fin.position} {fin.name} {!fin.valid ? '⚠️' : ''}
                         </td>
                         <td class="pr-2 text-emerald-300">FIN</td>
-                        <td class="pr-2 text-emerald-300">Финиш</td>
+                        <td class="pr-2 text-emerald-300">{tr(lang, 'Финиш', 'Finish')}</td>
                         <td class="pr-2 font-mono text-emerald-300 text-sm">{formatMs(fin.total_ms)}</td>
                         <td class="pr-2 font-mono text-zinc-300" colspan="3">
                           {#if fin.drag_metrics}
                             {@const maxSpd = formatSpeed(fin.drag_metrics.max_speed_kph, hud.game, hud.speed_unit)}
                             {spd.isMph ? '0–60' : '0–100'}: {formatMs(spd.isMph ? fin.drag_metrics.zero_to_60_mph_ms : fin.drag_metrics.zero_to_100_kph_ms)}
-                            · 402м: {formatMs(fin.drag_metrics.quarter_mile_ms)}
+                            · 1/4mi: {formatMs(fin.drag_metrics.quarter_mile_ms)}
                             · Max: {maxSpd.value.toFixed(1)} {maxSpd.unit}
                           {:else if fin.best_lap_ms != null}
-                            Лучший круг: {formatMs(fin.best_lap_ms)}
+                            {tr(lang, 'Лучший круг:', 'Best lap:')} {formatMs(fin.best_lap_ms)}
                           {:else}
-                            Статус: {fin.status}
+                            {tr(lang, 'Статус:', 'Status:')} {fin.status}
                           {/if}
                           {#if !fin.valid && fin.invalid_reasons && fin.invalid_reasons.length > 0}
                             <div class="text-[11px] font-normal text-amber-300 mt-0.5">
-                              Причина невалида: {fin.invalid_reasons.join('; ')}
+                              {tr(lang, 'Причина невалида:', 'Invalid reason:')} {fin.invalid_reasons.join('; ')}
                             </div>
                           {/if}
                         </td>
@@ -2361,7 +2358,7 @@
               </div>
             {:else}
               <p class="text-xs text-zinc-500">
-                Проезжайте контрольные точки трассы — здесь появится таблица со временем, скоростью и передачей на каждой метке и итоговой строкой.
+                {tr(lang, 'Проезжайте контрольные точки трассы — здесь появится таблица со временем, скоростью и передачей на каждой метке и итоговой строкой.', 'Cross track gates to see split times, speeds, gears, and final results here.')}
               </p>
             {/if}
           </section>
@@ -2374,7 +2371,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-xl font-black">{tr(lang, 'История заездов и рекорды', 'Race History & Records')}</h2>
-              <p class="text-xs text-zinc-400 mt-1">Сохранённые протоколы (Соло + Мультиплеер + VPS) с картой маршрута и ТОП-10 по трассам.</p>
+              <p class="text-xs text-zinc-400 mt-1">{tr(lang, 'Сохранённые протоколы (Соло + Мультиплеер + VPS) с картой маршрута и ТОП-10 по трассам.', 'Saved race logs (Solo + Multiplayer + VPS) with route maps and per-track TOP-10 records.')}</p>
             </div>
             <div class="flex gap-2 text-xs">
               <button
@@ -2383,7 +2380,7 @@
                   ? 'bg-amber-500 text-zinc-950'
                   : 'bg-zinc-900 border border-zinc-800 text-zinc-400'}"
               >
-                📜 Все заезды ({raceHistory.length})
+                📜 {tr(lang, 'Все заезды', 'All Runs')} ({raceHistory.length})
               </button>
               <button
                 onclick={() => (historyTab = 'records')}
@@ -2391,7 +2388,7 @@
                   ? 'bg-amber-500 text-zinc-950'
                   : 'bg-zinc-900 border border-zinc-800 text-zinc-400'}"
               >
-                🥇 Рекорды трасс (ТОП-10)
+                🥇 {tr(lang, 'Рекорды трасс (ТОП-10)', 'Track Records (TOP-10)')}
               </button>
               <button
                 onclick={() => (historyTab = 'compare')}
@@ -2399,10 +2396,10 @@
                   ? 'bg-amber-500 text-zinc-950'
                   : 'bg-zinc-900 border border-zinc-800 text-zinc-400'}"
               >
-                📊 Сравнение ({compareSelection.length}/2)
+                📊 {tr(lang, 'Сравнение', 'Compare')} ({compareSelection.length}/2)
               </button>
               <button onclick={refreshHistory} class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 cursor-pointer">
-                Обновить
+                {tr(lang, 'Обновить', 'Refresh')}
               </button>
             </div>
           </div>
@@ -2413,7 +2410,7 @@
                 bind:value={historyTrackFilter}
                 class="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-200"
               >
-                <option value="">Все трассы ({historyTrackNames.length})</option>
+                <option value="">{tr(lang, 'Все трассы', 'All Tracks')} ({historyTrackNames.length})</option>
                 {#each historyTrackNames as tn}
                   <option value={tn}>{tn}</option>
                 {/each}
@@ -2422,7 +2419,7 @@
                 bind:value={historyVehicleFilter}
                 class="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-200"
               >
-                <option value="">Все авто / ТС ({historyVehicleNames.length})</option>
+                <option value="">{tr(lang, 'Все авто / ТС', 'All Vehicles')} ({historyVehicleNames.length})</option>
                 {#each historyVehicleNames as vn}
                   <option value={vn}>{vn}</option>
                 {/each}
@@ -2435,15 +2432,15 @@
                   }}
                   class="px-2.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
                 >
-                  Сбросить фильтры
+                  {tr(lang, 'Сбросить фильтры', 'Clear Filters')}
                 </button>
               {/if}
               <button
                 onclick={clearInvalidHistory}
                 class="ml-auto px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 cursor-pointer"
-                title="Удалить все невалидные заезды из локальной БД"
+                title={tr(lang, 'Удалить все невалидные заезды из локальной БД', 'Delete all invalid runs from local DB')}
               >
-                🧹 Удалить невалидные
+                🧹 {tr(lang, 'Удалить невалидные', 'Clear Invalid')}
               </button>
             </div>
           {/if}
@@ -2451,12 +2448,12 @@
           {#if historyTab === 'compare'}
             {#if compareSelection.length < 2}
               <div class="p-6 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400 space-y-2">
-                <p>Выберите <strong>2 заезда</strong> во вкладке «Все заезды» кнопкой <code class="text-amber-300">+ Сравнить</code> (сейчас выбрано: {compareSelection.length}/2).</p>
+                <p>{tr(lang, `Выберите 2 заезда во вкладке «Все заезды» кнопкой «+ Сравнить» (сейчас выбрано: ${compareSelection.length}/2).`, `Select 2 runs in "All Runs" using "+ Compare" (selected: ${compareSelection.length}/2).`)}</p>
                 <button
                   onclick={() => (historyTab = 'all')}
                   class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
                 >
-                  ← Перейти ко всем заездам
+                  ← {tr(lang, 'Перейти ко всем заездам', 'Back to All Runs')}
                 </button>
               </div>
             {:else}
@@ -2466,16 +2463,16 @@
                     onclick={() => (compareSelection = [])}
                     class="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 cursor-pointer"
                   >
-                    Сбросить выбор
+                    {tr(lang, 'Сбросить выбор', 'Clear Selection')}
                   </button>
                 </div>
-                <CompareRuns runA={compareSelection[0]} runB={compareSelection[1]} useMph={spd.isMph} />
+                <CompareRuns runA={compareSelection[0]} runB={compareSelection[1]} useMph={spd.isMph} {lang} />
               </div>
             {/if}
           {:else if historyTab === 'records'}
             {#if trackLeaderboards.length === 0}
               <div class="p-6 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400">
-                Валидных рекордов пока нет — завершите хотя бы один заезд!
+                {tr(lang, 'Валидных рекордов пока нет — завершите хотя бы один заезд!', 'No valid records yet — complete at least one run!')}
               </div>
             {:else}
               <div class="space-y-4">
@@ -2483,17 +2480,17 @@
                   <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-2.5 text-xs">
                     <div class="flex items-center justify-between">
                       <span class="font-black text-sm text-amber-400">🏆 {lb.trackName}</span>
-                      <span class="text-[11px] text-zinc-500">ТОП-{lb.entries.length}</span>
+                      <span class="text-[11px] text-zinc-500">TOP-{lb.entries.length}</span>
                     </div>
                     <table class="w-full tabular-nums">
                       <thead class="text-zinc-500 border-b border-zinc-800 text-left">
                         <tr>
                           <th class="py-1">#</th>
-                          <th>Гонщик</th>
-                          <th>Авто / ТС</th>
-                          <th>Время</th>
-                          <th>Детали</th>
-                          <th class="text-right">Дата</th>
+                          <th>{tr(lang, 'Гонщик', 'Driver')}</th>
+                          <th>{tr(lang, 'Авто / ТС', 'Vehicle')}</th>
+                          <th>{tr(lang, 'Время', 'Time')}</th>
+                          <th>{tr(lang, 'Детали', 'Details')}</th>
+                          <th class="text-right">{tr(lang, 'Дата', 'Date')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -2507,7 +2504,7 @@
                             <td class="font-mono font-bold text-emerald-400">{formatMs(row.timeMs)}</td>
                             <td class="font-mono text-[11px] text-zinc-400">
                               {#if row.qmMs != null}
-                                {spd.isMph ? '0–60' : '0–100'}: {formatMs(spd.isMph ? row.zero60Ms : row.zero100Ms)} · 402м: {formatMs(row.qmMs)}
+                                {spd.isMph ? '0–60' : '0–100'}: {formatMs(spd.isMph ? row.zero60Ms : row.zero100Ms)} · 1/4mi: {formatMs(row.qmMs)}
                               {:else if row.bestLapMs != null}
                                 Best Lap: {formatMs(row.bestLapMs)}
                               {:else}
@@ -2526,8 +2523,8 @@
           {:else if filteredRaceHistory.length === 0}
             <div class="p-6 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400">
               {raceHistory.length === 0
-                ? 'Завершённых заездов в истории пока нет. Завершите заезд в Соло, Free Dragy или комнате — протокол и карта маршрута появятся здесь!'
-                : 'Нет заездов по выбранным фильтрам.'}
+                ? tr(lang, 'Завершённых заездов в истории пока нет. Завершите заезд в Соло, Free Dragy или комнате — протокол и карта маршрута появятся здесь!', 'No completed runs in history yet. Finish a Solo, Free Dragy, or Multiplayer run to see results and route maps here!')
+                : tr(lang, 'Нет заездов по выбранным фильтрам.', 'No runs match the selected filters.')}
             </div>
           {:else}
             <div class="space-y-3">
@@ -2536,11 +2533,11 @@
                   <div class="flex items-center justify-between gap-2">
                     <span class="font-bold text-sm text-amber-400">{rec.track_name}</span>
                     <div class="flex items-center gap-2">
-                      <span class="text-[11px] text-zinc-400">Комната {rec.room_code} · {rec.finished_at.slice(0, 16).replace('T', ' ')}</span>
+                      <span class="text-[11px] text-zinc-400">{tr(lang, 'Комната', 'Room')} {rec.room_code} · {rec.finished_at.slice(0, 16).replace('T', ' ')}</span>
                       <button
                         onclick={() => deleteHistoryItem(rec.id)}
                         class="px-2 py-0.5 rounded bg-red-500/10 hover:bg-red-500/30 text-red-400 hover:text-red-200 text-[11px] cursor-pointer"
-                        title="Удалить заезд из локальной истории"
+                        title={tr(lang, 'Удалить заезд из локальной истории', 'Delete run from local history')}
                       >
                         🗑
                       </button>
@@ -2561,7 +2558,7 @@
                           <span class="font-mono text-zinc-400 text-[11px]">
                             {#if r.drag_metrics}
                               {spd.isMph ? '0–60' : '0–100'}: {formatMs(spd.isMph ? r.drag_metrics.zero_to_60_mph_ms : r.drag_metrics.zero_to_100_kph_ms)}
-                              · 402м: {formatMs(r.drag_metrics.quarter_mile_ms)}
+                              · 1/4mi: {formatMs(r.drag_metrics.quarter_mile_ms)}
                             {:else if r.best_lap_ms != null}
                               Best: {formatMs(r.best_lap_ms)}
                             {/if}
@@ -2572,7 +2569,7 @@
                                 onclick={() => (expandedHistoryKey = expandedHistoryKey === mapKey ? null : mapKey)}
                                 class="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:bg-sky-500/25 text-[11px] cursor-pointer"
                               >
-                                {expandedHistoryKey === mapKey ? 'Скрыть карту' : '🗺️ Карта'}
+                                {expandedHistoryKey === mapKey ? tr(lang, 'Скрыть карту', 'Hide Map') : tr(lang, '🗺️ Карта', '🗺️ Map')}
                               </button>
                             {/if}
                             <button
@@ -2587,7 +2584,7 @@
                                 ? 'bg-amber-500/25 border-amber-400 text-amber-300 font-bold'
                                 : 'bg-zinc-900 border-zinc-700 text-zinc-400 hover:text-zinc-200'}"
                             >
-                              {compareSelection.some((x) => x.id === mapKey) ? '✓ В сравнении' : '+ Сравнить'}
+                              {compareSelection.some((x) => x.id === mapKey) ? tr(lang, '✓ В сравнении', '✓ Selected') : tr(lang, '+ Сравнить', '+ Compare')}
                             </button>
                             <button
                               onclick={() =>
@@ -2597,6 +2594,7 @@
                                   finishedAt: rec.finished_at,
                                   entry: r,
                                   useMph: spd.isMph,
+                                  lang,
                                 })}
                               class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25 text-[11px] cursor-pointer"
                             >
@@ -2631,7 +2629,7 @@
           <div>
             <h2 class="text-xl font-black">{tr(lang, 'Настройка виджетов HUD и OBS', 'HUD & OBS Overlay Settings')}</h2>
             <p class="text-xs text-zinc-400 mt-1">
-              Каждый элемент оверлея перемещается независимо по всему экрану. Нажмите <strong>«Режим расстановки (F9)»</strong>, перетащите виджеты в удобные места и снова нажмите <strong>F9</strong> — позиции сохранятся автоматически.
+              {tr(lang, 'Каждый элемент оверлея перемещается независимо по всему экрану. Нажмите «Режим расстановки (F9)», перетащите виджеты в удобные места и снова нажмите F9 — позиции сохранятся автоматически.', 'Every overlay widget moves independently anywhere on screen. Click "Layout Mode (F9)", drag widgets where you want them, and press F9 again — positions save automatically.')}
             </p>
           </div>
 
@@ -2642,19 +2640,19 @@
                 ? 'bg-amber-500 text-zinc-950'
                 : 'bg-amber-500/20 border border-amber-500 text-amber-300'}"
             >
-              {hud?.overlay_edit_mode ? '✓ Завершить расстановку (F9)' : '✥ Включить режим расстановки (F9)'}
+              {hud?.overlay_edit_mode ? tr(lang, '✓ Завершить расстановку (F9)', '✓ Finish Layout (F9)') : tr(lang, '✥ Включить режим расстановки (F9)', '✥ Enable Layout Mode (F9)')}
             </button>
             <button
               onclick={toggleOverlay}
               class="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold cursor-pointer"
             >
-              {overlayVisible ? 'Скрыть весь HUD' : 'Показать весь HUD'}
+              {overlayVisible ? tr(lang, 'Скрыть весь HUD', 'Hide All HUD') : tr(lang, 'Показать весь HUD', 'Show All HUD')}
             </button>
             <button
               onclick={resetHudPositions}
               class="px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-zinc-600 text-zinc-300 cursor-pointer"
             >
-              Сбросить позиции по умолчанию
+              {tr(lang, 'Сбросить позиции по умолчанию', 'Reset Default Positions')}
             </button>
           </div>
 
@@ -2663,7 +2661,7 @@
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <label class="space-y-1.5">
                 <div class="flex justify-between">
-                  <span class="text-zinc-300 font-semibold">Масштаб виджетов</span>
+                  <span class="text-zinc-300 font-semibold">{tr(lang, 'Масштаб виджетов', 'Widget Scale')}</span>
                   <span class="text-amber-400 font-mono">{Math.round(hudScale * 100)}%</span>
                 </div>
                 <input
@@ -2678,7 +2676,7 @@
               </label>
               <label class="space-y-1.5">
                 <div class="flex justify-between">
-                  <span class="text-zinc-300 font-semibold">Прозрачность виджетов</span>
+                  <span class="text-zinc-300 font-semibold">{tr(lang, 'Прозрачность виджетов', 'Widget Opacity')}</span>
                   <span class="text-amber-400 font-mono">{Math.round(hudOpacity * 100)}%</span>
                 </div>
                 <input
@@ -2694,8 +2692,8 @@
             </div>
             <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
               <div>
-                <div class="font-semibold text-zinc-200">Авто-скрытие HUD вне игры</div>
-                <div class="text-[11px] text-zinc-400">Прячет оверлей, когда окно ATS/ETS2 свёрнуто или не в фокусе</div>
+                <div class="font-semibold text-zinc-200">{tr(lang, 'Авто-скрытие HUD вне игры', 'Auto-Hide HUD Outside Game')}</div>
+                <div class="text-[11px] text-zinc-400">{tr(lang, 'Прячет оверлей, когда окно ATS/ETS2 свёрнуто или не в фокусе', 'Hides overlay when ATS/ETS2 window is minimized or unfocused')}</div>
               </div>
               <input
                 type="checkbox"
@@ -2786,17 +2784,17 @@
                   <div class="w-3 h-3 rounded-full {hud?.connected_telemetry ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}"></div>
                   <div>
                     <div class="text-sm font-bold">
-                      {hud?.connected_telemetry ? `Подключено к ${hud.game}!` : 'Ожидание запуска игры...'}
+                      {hud?.connected_telemetry ? tr(lang, `Подключено к ${hud.game}!`, `Connected to ${hud.game}!`) : tr(lang, 'Ожидание запуска игры...', 'Waiting for game to launch...')}
                     </div>
                     <div class="text-xs text-zinc-400">
                       {hud?.connected_telemetry
-                        ? `Телеметрия поступает · ${Math.round(spd.value)} ${spd.unit}`
-                        : 'Установите DLL ниже и запустите ATS/ETS2 в режиме «Без рамки» (Borderless Windowed)'}
+                        ? tr(lang, `Телеметрия поступает · ${Math.round(spd.value)} ${spd.unit}`, `Telemetry active · ${Math.round(spd.value)} ${spd.unit}`)
+                        : tr(lang, 'Установите DLL ниже и запустите ATS/ETS2 в режиме «Без рамки» (Borderless Windowed)', 'Install the DLL below and launch ATS/ETS2 in Borderless Windowed mode')}
                     </div>
                   </div>
                 </div>
                 <button onclick={refreshPlugins} class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs cursor-pointer">
-                  Проверить снова
+                  {tr(lang, 'Проверить снова', 'Check Again')}
                 </button>
               </div>
 
@@ -2810,11 +2808,11 @@
                       <span class="px-2 py-0.5 rounded-full text-[11px] font-bold {item.dll_installed
                         ? 'bg-emerald-500/20 text-emerald-300'
                         : 'bg-amber-500/20 text-amber-300'}">
-                        {item.dll_installed ? 'Установлен' : 'Не установлен'}
+                        {item.dll_installed ? tr(lang, 'Установлен', 'Installed') : tr(lang, 'Не установлен', 'Not Installed')}
                       </span>
                     </div>
                     <div class="text-[11px] text-zinc-400 break-all">
-                      {item.game_dir ?? 'Папка не найдена — укажите вручную'}
+                      {item.game_dir ?? tr(lang, 'Папка не найдена — укажите вручную', 'Folder not found — specify manually')}
                     </div>
                     <div class="flex gap-1.5">
                       <input
@@ -2826,7 +2824,7 @@
                         onclick={() => saveGamePath(item.game)}
                         class="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold cursor-pointer"
                       >
-                        Ок
+                        {tr(lang, 'Ок', 'OK')}
                       </button>
                     </div>
                     <button
@@ -2835,7 +2833,7 @@
                         ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
                         : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'}"
                     >
-                      {item.dll_installed ? 'Переустановить draggy-scs-telemetry.dll' : 'Установить плагин в один клик'}
+                      {item.dll_installed ? tr(lang, 'Переустановить draggy-scs-telemetry.dll', 'Reinstall draggy-scs-telemetry.dll') : tr(lang, 'Установить плагин в один клик', 'Install Plugin (1-Click)')}
                     </button>
                   </div>
                 {/each}
@@ -2846,11 +2844,11 @@
                   onclick={() => (showMockTools = !showMockTools)}
                   class="text-zinc-500 hover:text-zinc-300 underline cursor-pointer"
                 >
-                  {showMockTools ? 'Скрыть тест без игры (Mock-симулятор)' : 'Хочу протестировать без игры (Mock-симулятор)'}
+                  {showMockTools ? tr(lang, 'Скрыть тест без игры (Mock-симулятор)', 'Hide mock simulator') : tr(lang, 'Хочу протестировать без игры (Mock-симулятор)', 'Test without game (Mock simulator)')}
                 </button>
                 {#if showMockTools}
                   <div class="mt-2 p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 flex flex-wrap gap-2">
-                    <button onclick={() => setMock('off')} class="px-3 py-1.5 rounded-lg cursor-pointer {mockMode === 'off' ? 'bg-emerald-500 text-zinc-950 font-bold' : 'bg-zinc-800'}">Реальная игра</button>
+                    <button onclick={() => setMock('off')} class="px-3 py-1.5 rounded-lg cursor-pointer {mockMode === 'off' ? 'bg-emerald-500 text-zinc-950 font-bold' : 'bg-zinc-800'}">{tr(lang, 'Реальная игра', 'Real Game')}</button>
                     <button onclick={() => setMock('drag')} class="px-3 py-1.5 rounded-lg cursor-pointer {mockMode === 'drag' ? 'bg-amber-500 text-zinc-950 font-bold' : 'bg-zinc-800'}">Mock Drag</button>
                     <button onclick={() => setMock('circuit')} class="px-3 py-1.5 rounded-lg cursor-pointer {mockMode === 'circuit' ? 'bg-amber-500 text-zinc-950 font-bold' : 'bg-zinc-800'}">Mock Circuit</button>
                   </div>
@@ -2861,16 +2859,16 @@
           {:else if settingsTab === 'logs'}
             <div class="space-y-3">
               <div class="flex items-center justify-between text-xs">
-                <span class="text-zinc-400">Файл журнала: <code class="text-amber-300">{dataDirPath}\draggy.log</code></span>
+                <span class="text-zinc-400">{tr(lang, 'Файл журнала:', 'Log file:')} <code class="text-amber-300">{dataDirPath}\draggy.log</code></span>
                 <div class="flex gap-2">
-                  <button onclick={refreshLogs} class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer">Обновить</button>
-                  <button onclick={copyLogs} class="px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 font-bold cursor-pointer">Копировать</button>
-                  <button onclick={clearLogs} class="px-3 py-1.5 rounded-lg bg-red-500/20 text-red-300 border border-red-500/30 cursor-pointer">Очистить</button>
+                  <button onclick={refreshLogs} class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer">{tr(lang, 'Обновить', 'Refresh')}</button>
+                  <button onclick={copyLogs} class="px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 font-bold cursor-pointer">{tr(lang, 'Копировать', 'Copy')}</button>
+                  <button onclick={clearLogs} class="px-3 py-1.5 rounded-lg bg-red-500/20 text-red-300 border border-red-500/30 cursor-pointer">{tr(lang, 'Очистить', 'Clear')}</button>
                 </div>
               </div>
               <div class="h-[440px] overflow-y-auto rounded-xl bg-zinc-900/70 border border-zinc-800 p-3 font-mono text-[11px] space-y-0.5">
                 {#if logs.length === 0}
-                  <div class="text-zinc-500">Логи пока пусты.</div>
+                  <div class="text-zinc-500">{tr(lang, 'Логи пока пусты.', 'No logs yet.')}</div>
                 {:else}
                   {#each logs as line}
                     <div class={line.includes('[ERROR]') ? 'text-red-400' : line.includes('[WARN]') ? 'text-amber-300' : 'text-zinc-300'}>
@@ -2954,7 +2952,7 @@
           <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3 text-xs">
             <h3 class="text-sm font-bold">{tr(lang, 'Сохранённый сервер VPS и профиль', 'Saved VPS Server & Profile')}</h3>
             <label class="block space-y-1">
-              <span class="text-zinc-400">Адрес сервера по умолчанию (WebSocket URL)</span>
+              <span class="text-zinc-400">{tr(lang, 'Адрес сервера по умолчанию (WebSocket URL)', 'Default Server URL (WebSocket)')}</span>
               <input
                 bind:value={serverUrl}
                 placeholder="ws://123.45.67.89:7878/ws"
@@ -2976,11 +2974,11 @@
                 </div>
               </label>
               <label class="space-y-1">
-                <span class="text-zinc-400">Авто / ТС</span>
+                <span class="text-zinc-400">{tr(lang, 'Авто / ТС', 'Vehicle')}</span>
                 <input bind:value={truckLabel} class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800" />
               </label>
               <label class="space-y-1">
-                <span class="text-zinc-400">Код комнаты</span>
+                <span class="text-zinc-400">{tr(lang, 'Код комнаты', 'Room Code')}</span>
                 <input bind:value={roomCode} class="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 uppercase font-mono" />
               </label>
             </div>
@@ -2989,7 +2987,7 @@
                 onclick={() => saveAppSettings()}
                 class="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold cursor-pointer"
               >
-                Сохранить настройки
+                {tr(lang, 'Сохранить настройки', 'Save Settings')}
               </button>
             </div>
           </div>
@@ -3000,8 +2998,8 @@
 
             <label class="flex items-center justify-between cursor-pointer">
               <div>
-                <div class="font-semibold text-zinc-200">Звуки светофора и отсечек</div>
-                <div class="text-[11px] text-zinc-400">Бипы обратного отсчёта, прохождение ворот, PB и финиш</div>
+                <div class="font-semibold text-zinc-200">{tr(lang, 'Звуки светофора и отсечек', 'Lights & Split Audio Cues')}</div>
+                <div class="text-[11px] text-zinc-400">{tr(lang, 'Бипы обратного отсчёта, прохождение ворот, PB и финиш', 'Countdown beeps, gate crossings, personal bests, and finish')}</div>
               </div>
               <input
                 type="checkbox"
@@ -3013,7 +3011,7 @@
 
             {#if soundEnabled}
               <div class="flex items-center gap-3 pt-1">
-                <span class="text-zinc-400 shrink-0">Громкость:</span>
+                <span class="text-zinc-400 shrink-0">{tr(lang, 'Громкость:', 'Volume:')}</span>
                 <input
                   type="range"
                   min="0"
@@ -3032,18 +3030,18 @@
                   }}
                   class="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
                 >
-                  🔊 Тест
+                  🔊 {tr(lang, 'Тест', 'Test')}
                 </button>
               </div>
             {/if}
 
             <!-- Countdown Lights Style (F1 vs Drag Tree) -->
             <div class="pt-2 border-t border-zinc-800 space-y-2">
-              <div class="font-semibold text-zinc-200">Стиль стартового светофора на HUD</div>
+              <div class="font-semibold text-zinc-200">{tr(lang, 'Стиль стартового светофора на HUD', 'HUD Start Lights Style')}</div>
               <div class="grid grid-cols-2 gap-2">
                 {#each [
-                  ['f1', '🔴 F1 Lights', '5 красных огней → зелёный'],
-                  ['drag_tree', '🎄 Drag Christmas Tree', 'Stage + 3 жёлтых → зелёный + RT'],
+                  ['f1', '🔴 F1 Lights', tr(lang, '5 красных огней → зелёный', '5 red lights → green')],
+                  ['drag_tree', '🎄 Drag Christmas Tree', tr(lang, 'Stage + 3 жёлтых → зелёный + RT', 'Stage + 3 amber → green + RT')],
                 ] as [val, title, sub]}
                   <button
                     onclick={() => {
@@ -3063,15 +3061,15 @@
 
             <div class="pt-2 border-t border-zinc-800 space-y-2">
               <div class="text-[11px] text-zinc-400">
-                Горячие клавиши (нажмите на кнопку и выберите <strong>любую клавишу</strong> или комбинацию <code class="text-zinc-300">Ctrl/Alt/Shift + клавиша</code>; <code class="text-zinc-300">Esc</code> — отмена):
+                {tr(lang, 'Горячие клавиши (нажмите на кнопку и выберите любую клавишу или комбинацию Ctrl/Alt/Shift + клавиша; Esc — отмена):', 'Hotkeys (click a button and press any key or Ctrl/Alt/Shift + key; Esc to cancel):')}
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                 {#each [
-                  ['toggleHud', 'Вкл / Выкл HUD', hotkeyToggleHud],
-                  ['hud', 'Расстановка HUD', hotkeyHud],
-                  ['lights', 'Светофор 5с', hotkeyLights],
-                  ['reset', 'Сброс заезда', hotkeyReset],
-                  ['gate', 'Постановка ворот', hotkeyGate],
+                  ['toggleHud', tr(lang, 'Вкл / Выкл HUD', 'Toggle HUD'), hotkeyToggleHud],
+                  ['hud', tr(lang, 'Расстановка HUD', 'HUD Layout Mode'), hotkeyHud],
+                  ['lights', tr(lang, 'Светофор 5с', '5s Start Lights'), hotkeyLights],
+                  ['reset', tr(lang, 'Сброс заезда', 'Reset Race'), hotkeyReset],
+                  ['gate', tr(lang, 'Постановка ворот', 'Place Gate'), hotkeyGate],
                 ] as [slot, label, currentVal]}
                   <div class="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1.5">
                     <div class="text-[11px] text-zinc-400">{label}</div>
@@ -3082,12 +3080,12 @@
                           ? 'bg-amber-500/20 border-amber-400 text-amber-300 animate-pulse'
                           : 'bg-zinc-900 border-zinc-700 text-zinc-100 hover:border-amber-500/60'}"
                       >
-                        {capturingHotkey === slot ? 'Нажмите клавишу...' : (currentVal || 'Не назначена')}
+                        {capturingHotkey === slot ? tr(lang, 'Нажмите клавишу...', 'Press a key...') : (currentVal || tr(lang, 'Не назначена', 'Unbound'))}
                       </button>
                       {#if currentVal}
                         <button
                           onclick={() => clearHotkey(slot as HotkeySlot)}
-                          title="Очистить клавишу"
+                          title={tr(lang, 'Очистить клавишу', 'Clear hotkey')}
                           class="px-2 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-500 hover:text-red-400 hover:border-red-500/40 cursor-pointer"
                         >
                           ×
@@ -3102,19 +3100,19 @@
             <!-- OBS Browser Source -->
             <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div class="font-bold text-zinc-200">🎥 Оверлей для стримов (OBS Browser Source)</div>
+                <div class="font-bold text-zinc-200">🎥 {tr(lang, 'Оверлей для стримов (OBS Browser Source)', 'Stream Overlay (OBS Browser Source)')}</div>
                 <div class="text-[11px] text-zinc-400 font-mono">http://127.0.0.1:7789/obs</div>
               </div>
               <button
                 onclick={copyObsUrl}
                 class="px-3 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 hover:bg-sky-500/30 font-semibold cursor-pointer"
               >
-                Копировать URL для OBS
+                {tr(lang, 'Копировать URL для OBS', 'Copy OBS URL')}
               </button>
             </div>
 
             <label class="block space-y-1 pt-1 border-t border-zinc-800">
-              <span class="text-zinc-400">Discord Webhook URL (для автопубликации итогов с локального сервера)</span>
+              <span class="text-zinc-400">{tr(lang, 'Discord Webhook URL (для автопубликации итогов с локального сервера)', 'Discord Webhook URL (auto-post results from local server)')}</span>
               <input
                 bind:value={discordWebhook}
                 placeholder="https://discord.com/api/webhooks/..."
@@ -3127,7 +3125,7 @@
                 onclick={() => saveAppSettings()}
                 class="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-bold cursor-pointer"
               >
-                Применить и сохранить
+                {tr(lang, 'Применить и сохранить', 'Apply & Save')}
               </button>
             </div>
           </div>
@@ -3138,7 +3136,7 @@
               <div>
                 <h3 class="text-sm font-bold">{tr(lang, 'Автообновления (GitHub Releases)', 'Auto-Updates (GitHub Releases)')}</h3>
                 <p class="text-[11px] text-zinc-400 mt-0.5">
-                  Текущая версия: <code class="text-amber-300">v{updateInfo?.current_version ?? '0.1.0'}</code>
+                  {tr(lang, 'Текущая версия:', 'Current version:')} <code class="text-amber-300">v{updateInfo?.current_version ?? '0.7.0'}</code>
                 </p>
               </div>
               <button
@@ -3146,12 +3144,12 @@
                 disabled={checkingUpdates}
                 class="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-bold cursor-pointer disabled:opacity-50"
               >
-                {checkingUpdates ? 'Проверка...' : 'Проверить обновления'}
+                {checkingUpdates ? tr(lang, 'Проверка...', 'Checking...') : tr(lang, 'Проверить обновления', 'Check for Updates')}
               </button>
             </div>
 
             <label class="block space-y-1">
-              <span class="text-zinc-400">Репозиторий GitHub (owner/repo или полная ссылка)</span>
+              <span class="text-zinc-400">{tr(lang, 'Репозиторий GitHub (owner/repo или полная ссылка)', 'GitHub Repository (owner/repo or full URL)')}</span>
               <div class="flex gap-2">
                 <input
                   bind:value={githubRepo}
@@ -3162,7 +3160,7 @@
                   onclick={() => saveAppSettings()}
                   class="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold cursor-pointer"
                 >
-                  Сохранить
+                  {tr(lang, 'Сохранить', 'Save')}
                 </button>
               </div>
             </label>
@@ -3172,8 +3170,8 @@
                 <div class="flex items-center justify-between">
                   <span class={updateInfo.has_update ? 'text-emerald-400 font-bold' : 'text-zinc-300'}>
                     {updateInfo.has_update
-                      ? `Доступна новая версия v${updateInfo.latest_version}`
-                      : `У вас установлена последняя версия (v${updateInfo.current_version})`}
+                      ? tr(lang, `Доступна новая версия v${updateInfo.latest_version}`, `New version available: v${updateInfo.latest_version}`)
+                      : tr(lang, `У вас установлена последняя версия (v${updateInfo.current_version})`, `You are up to date (v${updateInfo.current_version})`)}
                   </span>
                   {#if updateInfo.has_update && updateInfo.download_url}
                     <button
@@ -3181,7 +3179,7 @@
                       disabled={installingUpdate}
                       class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer disabled:opacity-50"
                     >
-                      {installingUpdate ? 'Установка...' : 'Скачать и установить'}
+                      {installingUpdate ? tr(lang, 'Установка...', 'Installing...') : tr(lang, 'Скачать и установить', 'Download & Install')}
                     </button>
                   {/if}
                 </div>
@@ -3203,23 +3201,23 @@
           <div class="flex items-center justify-between">
             <div>
               <h2 class="text-lg font-black">{tr(lang, 'Журнал событий (draggy.log)', 'Event Log (draggy.log)')}</h2>
-              <p class="text-xs text-zinc-400">Все события и ошибки сохраняются в <code class="text-amber-300">draggy.log</code></p>
+              <p class="text-xs text-zinc-400">{tr(lang, 'Все события и ошибки сохраняются в', 'All events and errors are saved to')} <code class="text-amber-300">draggy.log</code></p>
             </div>
             <div class="flex gap-2 text-xs">
               <button onclick={refreshLogs} class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer">
-                Обновить
+                {tr(lang, 'Обновить', 'Refresh')}
               </button>
               <button onclick={copyLogs} class="px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 font-bold cursor-pointer">
-                Копировать
+                {tr(lang, 'Копировать', 'Copy')}
               </button>
               <button onclick={clearLogs} class="px-3 py-1.5 rounded-lg bg-red-500/20 text-red-300 border border-red-500/30 cursor-pointer">
-                Очистить
+                {tr(lang, 'Очистить', 'Clear')}
               </button>
             </div>
           </div>
           <div class="h-[460px] overflow-y-auto rounded-xl bg-zinc-900/70 border border-zinc-800 p-3 font-mono text-[11px] space-y-0.5">
             {#if logs.length === 0}
-              <div class="text-zinc-500">Логи пока пусты.</div>
+              <div class="text-zinc-500">{tr(lang, 'Логи пока пусты.', 'No logs yet.')}</div>
             {:else}
               {#each logs as line}
                 <div class={line.includes('[ERROR]') ? 'text-red-400' : line.includes('[WARN]') ? 'text-amber-300' : 'text-zinc-300'}>
@@ -3234,8 +3232,8 @@
 
     <!-- Footer Status Bar -->
     <footer class="px-6 py-2 border-t border-zinc-800/80 bg-zinc-900/40 text-[11px] text-zinc-400 flex justify-between">
-      <span>{statusMsg}</span>
-      <span>Источник: {hud?.source_name ?? '—'}</span>
+      <span>{statusMsg || tr(lang, 'Готов', 'Ready')}</span>
+      <span>{tr(lang, 'Источник:', 'Source:')} {hud?.source_name ?? '—'}</span>
     </footer>
   </div>
 </div>
