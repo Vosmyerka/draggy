@@ -244,6 +244,8 @@ pub enum ClientMsg {
         best_lap_ms: Option<u64>,
         drag_metrics: Option<DragMetrics>,
         valid: bool,
+        #[serde(default)]
+        trail: Vec<TrailPoint>,
     },
     Violation {
         kind: ViolationKind,

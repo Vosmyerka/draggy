@@ -342,6 +342,24 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                     d.lap = lap;
                                     d.gate_idx = gate_idx;
                                     d.dist_to_next_m = dist_to_next_m;
+                                    // Record fallback live trail at 4 Hz in case client doesn't send high-res trail
+                                    if d.trail.len() < 600 && (pos_x != 0.0 || pos_z != 0.0) {
+                                        let push_pt = match d.trail.last() {
+                                            None => true,
+                                            Some(last) => {
+                                                let dx = pos_x - last.x;
+                                                let dz = pos_z - last.z;
+                                                dx * dx + dz * dz >= 9.0
+                                            }
+                                        };
+                                        if push_pt {
+                                            d.trail.push(draggy_core::TrailPoint {
+                                                x: pos_x,
+                                                z: pos_z,
+                                                speed_kph: speed_kph.max(0.0),
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -391,7 +409,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                     }
 
-                    ClientMsg::RaceFinished { total_ms, best_lap_ms, drag_metrics, valid } => {
+                    ClientMsg::RaceFinished { total_ms, best_lap_ms, drag_metrics, valid, mut trail } => {
                         if let Some(room) = &current_room {
                             let mut finalize_payload = None;
                             {
@@ -404,6 +422,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                     }
                                     d.drag_metrics = drag_metrics;
                                     d.valid = d.valid && valid;
+                                    if !trail.is_empty() {
+                                        trail.truncate(600);
+                                        d.trail = trail;
+                                    }
                                 }
                                 r.broadcast_standings();
 

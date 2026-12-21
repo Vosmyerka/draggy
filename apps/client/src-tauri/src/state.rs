@@ -440,6 +440,7 @@ pub struct ClientRuntime {
     pub hotkey_reset_code: String,
     pub last_truck_hash: u64,
     pub current_trail: Vec<TrailPoint>,
+    pub opponent_trails: HashMap<String, Vec<TrailPoint>>,
     pub last_room_track: Option<TrackConfig>,
     pub free_dragy_target_m: f64,
     // Live Ghost Delta state (persisted to Documents\DRAGGY\ghosts.json)
@@ -478,6 +479,7 @@ impl ClientRuntime {
             hotkey_reset_code: "F8".into(),
             last_truck_hash: 0,
             current_trail: Vec::with_capacity(512),
+            opponent_trails: HashMap::new(),
             last_room_track: None,
             free_dragy_target_m: 402.336,
             ghost_prev_pos: None,
@@ -1160,6 +1162,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     best_lap_ms: None,
                                                     drag_metrics: Some(metrics),
                                                     valid,
+                                                    trail: downsample_trail(&rt.current_trail, 300),
                                                 });
                                             }
                                             DragEvent::Violation { kind, details } => {
@@ -1342,6 +1345,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     best_lap_ms,
                                                     drag_metrics: None,
                                                     valid,
+                                                    trail: downsample_trail(&rt.current_trail, 300),
                                                 });
                                             }
                                             CircuitEvent::Violation { kind, lap, details } => {
@@ -1707,11 +1711,13 @@ pub async fn connect_ws_room(
                                 }
                                 ServerMsg::CountdownStart { start_in_ms, lights_sequence_ms } => {
                                     rt.log("INFO", format!("Админ запустил светофор ({} мс)", start_in_ms));
+                                    rt.opponent_trails.clear();
                                     rt.arm_countdown(start_in_ms, lights_sequence_ms);
                                     rt.push_hud();
                                 }
                                 ServerMsg::RaceReset => {
                                     rt.log("INFO", "Админ сбросил заезд для всех участников");
+                                    rt.opponent_trails.clear();
                                     if let Some(t) = rt.active_track.clone() {
                                         rt.set_track(t);
                                     } else {
@@ -1725,6 +1731,36 @@ pub async fn connect_ws_room(
                                     rt.push_hud();
                                 }
                                 ServerMsg::LiveStandings { entries, .. } => {
+                                    // Record fallback live trails for all running participants so Compare works even with older servers
+                                    if rt.hud.room_phase == "racing" || rt.hud.room_phase == "countdown" {
+                                        for e in &entries {
+                                            if matches!(e.status, DriverStatus::Running)
+                                                && (e.pos_x != 0.0 || e.pos_z != 0.0)
+                                            {
+                                                let buf = rt
+                                                    .opponent_trails
+                                                    .entry(e.driver_id.clone())
+                                                    .or_default();
+                                                if buf.len() < 600 {
+                                                    let push_pt = match buf.last() {
+                                                        None => true,
+                                                        Some(last) => {
+                                                            let dx = e.pos_x - last.x;
+                                                            let dz = e.pos_z - last.z;
+                                                            dx * dx + dz * dz >= 9.0
+                                                        }
+                                                    };
+                                                    if push_pt {
+                                                        buf.push(TrailPoint {
+                                                            x: e.pos_x,
+                                                            z: e.pos_z,
+                                                            speed_kph: e.speed_kph.max(0.0),
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     rt.hud.standings = entries;
                                     rt.push_hud();
                                 }
@@ -1741,14 +1777,21 @@ pub async fn connect_ws_room(
                                 }
                                 ServerMsg::FinalResults { mut results } => {
                                     rt.hud.room_phase = "finished".into();
-                                    // Attach our local breadcrumb trail to our own FinalEntry for the history map!
-                                    if let Some(my_id) = &rt.hud.my_driver_id {
-                                        if let Some(me) = results.iter_mut().find(|r| &r.driver_id == my_id) {
-                                            if me.trail.is_empty() && !rt.current_trail.is_empty() {
-                                                me.trail = rt.current_trail.clone();
+                                    // Attach local trail for self, and fallback recorded trails for opponents if server didn't send them
+                                    let my_id_opt = rt.hud.my_driver_id.clone();
+                                    for entry in &mut results {
+                                        if Some(&entry.driver_id) == my_id_opt.as_ref() {
+                                            if entry.trail.is_empty() && !rt.current_trail.is_empty() {
+                                                entry.trail = rt.current_trail.clone();
                                             }
-                                            if me.vehicle_name.is_none() {
-                                                me.vehicle_name = rt.hud.detected_vehicle.clone();
+                                            if entry.vehicle_name.is_none() {
+                                                entry.vehicle_name = rt.hud.detected_vehicle.clone();
+                                            }
+                                        } else if entry.trail.is_empty() {
+                                            if let Some(opp_trail) = rt.opponent_trails.get(&entry.driver_id) {
+                                                if !opp_trail.is_empty() {
+                                                    entry.trail = opp_trail.clone();
+                                                }
                                             }
                                         }
                                     }
@@ -1789,6 +1832,19 @@ pub async fn connect_ws_room(
     rt.ws_out_tx = Some(out_tx);
     rt.ws_abort = Some(handle);
     Ok(())
+}
+
+fn downsample_trail(points: &[TrailPoint], max_points: usize) -> Vec<TrailPoint> {
+    if points.len() <= max_points || max_points < 2 {
+        return points.to_vec();
+    }
+    let mut out = Vec::with_capacity(max_points);
+    let last_idx = points.len() - 1;
+    for i in 0..max_points {
+        let idx = (i * last_idx) / (max_points - 1);
+        out.push(points[idx]);
+    }
+    out
 }
 
 pub fn make_demo_track(kind: &str) -> TrackConfig {

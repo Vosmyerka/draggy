@@ -61,6 +61,7 @@ pub struct DragEngine {
     prev: Option<TelemetrySnapshot>,
     green_light_ns: Option<u64>,
     t_start_ns: Option<u64>,
+    finish_time_ms: Option<u64>,
     reaction_ms: Option<u64>,
     start_y: f64,
     distance_traveled_m: f64,
@@ -91,6 +92,7 @@ impl DragEngine {
             prev: None,
             green_light_ns: None,
             t_start_ns: None,
+            finish_time_ms: None,
             reaction_ms: None,
             start_y: 0.0,
             distance_traveled_m: 0.0,
@@ -122,6 +124,7 @@ impl DragEngine {
         self.prev = None;
         self.green_light_ns = None;
         self.t_start_ns = None;
+        self.finish_time_ms = None;
         self.reaction_ms = None;
         self.distance_traveled_m = 0.0;
         self.next_gate_idx = 0;
@@ -149,9 +152,14 @@ impl DragEngine {
     }
 
     pub fn elapsed_ms(&self, now_ns: u64) -> u64 {
-        self.t_start_ns
-            .map(|s| now_ns.saturating_sub(s) / 1_000_000)
-            .unwrap_or(0)
+        match self.state {
+            DragState::Finished => self.finish_time_ms.unwrap_or(0),
+            DragState::Running => self
+                .t_start_ns
+                .map(|s| now_ns.saturating_sub(s) / 1_000_000)
+                .unwrap_or(0),
+            DragState::Idle | DragState::Staged | DragState::Countdown => 0,
+        }
     }
 
     pub fn dist_to_next_gate_m(&self, snap: &TelemetrySnapshot) -> f32 {
@@ -354,6 +362,7 @@ impl DragEngine {
 
                             if self.next_gate_idx >= self.track.gates.len() {
                                 self.state = DragState::Finished;
+                                self.finish_time_ms = Some(race_time_ms);
                                 let metrics = DragMetrics {
                                     total_ms: race_time_ms,
                                     reaction_ms: self.reaction_ms,
@@ -398,6 +407,7 @@ impl DragEngine {
     fn begin_run(&mut self, t_start_ns: u64, start_y: f64, reaction_ms: Option<u64>) {
         self.state = DragState::Running;
         self.t_start_ns = Some(t_start_ns);
+        self.finish_time_ms = None;
         self.last_split_ns = t_start_ns;
         self.start_y = start_y;
         self.reaction_ms = reaction_ms;

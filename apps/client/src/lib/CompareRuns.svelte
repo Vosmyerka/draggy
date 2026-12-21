@@ -103,8 +103,68 @@
   const timeA = $derived(runA.entry.total_ms ?? runA.entry.best_lap_ms ?? null);
   const timeB = $derived(runB.entry.total_ms ?? runB.entry.best_lap_ms ?? null);
   const deltaMs = $derived(timeA != null && timeB != null ? timeA - timeB : null);
-  const peakA = $derived(sdA.length ? Math.max(...sdA.map((p) => p.speed)) : 0);
-  const peakB = $derived(sdB.length ? Math.max(...sdB.map((p) => p.speed)) : 0);
+  const peakA = $derived(
+    sdA.length
+      ? Math.max(...sdA.map((p) => p.speed))
+      : runA.entry.drag_metrics
+        ? conv(runA.entry.drag_metrics.max_speed_kph)
+        : 0,
+  );
+  const peakB = $derived(
+    sdB.length
+      ? Math.max(...sdB.map((p) => p.speed))
+      : runB.entry.drag_metrics
+        ? conv(runB.entry.drag_metrics.max_speed_kph)
+        : 0,
+  );
+
+  const metricRows = $derived.by(() => {
+    const dmA = runA.entry.drag_metrics;
+    const dmB = runB.entry.drag_metrics;
+    const rows: Array<{
+      label: string;
+      a: string;
+      b: string;
+      delta: string;
+      aFaster?: boolean | null;
+    }> = [];
+
+    const addMsRow = (label: string, vA?: number | null, vB?: number | null) => {
+      if (vA == null && vB == null) return;
+      const d = vA != null && vB != null ? vA - vB : null;
+      rows.push({
+        label,
+        a: formatMs(vA),
+        b: formatMs(vB),
+        delta: d != null ? `${d <= 0 ? '-' : '+'}${(Math.abs(d) / 1000).toFixed(3)}s` : '—',
+        aFaster: d != null ? d <= 0 : null,
+      });
+    };
+
+    addMsRow(tr(lang, 'Итоговое время', 'Total Time'), timeA, timeB);
+    addMsRow(
+      useMph ? '0–60 MPH' : '0–100 KM/H',
+      useMph ? dmA?.zero_to_60_mph_ms : dmA?.zero_to_100_kph_ms,
+      useMph ? dmB?.zero_to_60_mph_ms : dmB?.zero_to_100_kph_ms,
+    );
+    addMsRow('60 ft', dmA?.sixty_ft_ms, dmB?.sixty_ft_ms);
+    addMsRow('1/8 mi', dmA?.eighth_mile_ms, dmB?.eighth_mile_ms);
+    addMsRow('1/4 mi (402m)', dmA?.quarter_mile_ms, dmB?.quarter_mile_ms);
+    addMsRow(tr(lang, 'Реакция', 'Reaction'), dmA?.reaction_ms, dmB?.reaction_ms);
+    addMsRow(tr(lang, 'Лучший круг', 'Best Lap'), runA.entry.best_lap_ms, runB.entry.best_lap_ms);
+
+    if (peakA > 0 || peakB > 0) {
+      const ds = peakA - peakB;
+      rows.push({
+        label: tr(lang, `Макс. скорость (${unit})`, `Max Speed (${unit})`),
+        a: peakA > 0 ? `${peakA.toFixed(1)}` : '—',
+        b: peakB > 0 ? `${peakB.toFixed(1)}` : '—',
+        delta: peakA > 0 && peakB > 0 ? `${ds >= 0 ? '+' : ''}${ds.toFixed(1)}` : '—',
+        aFaster: peakA > 0 && peakB > 0 ? ds >= 0 : null,
+      });
+    }
+    return rows;
+  });
 </script>
 
 <div class="p-4 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-4 text-xs">
@@ -207,4 +267,37 @@
       {/if}
     </div>
   </div>
+
+  {#if metricRows.length > 0}
+    <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800 overflow-x-auto">
+      <table class="w-full text-xs tabular-nums">
+        <thead class="text-zinc-500 border-b border-zinc-800">
+          <tr class="text-left">
+            <th class="py-1.5 pr-3">{tr(lang, 'Показатель', 'Metric')}</th>
+            <th class="pr-3 text-amber-400">A: {runA.entry.name}</th>
+            <th class="pr-3 text-sky-400">B: {runB.entry.name}</th>
+            <th class="text-right">{tr(lang, 'Разница (A vs B)', 'Delta (A vs B)')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each metricRows as row}
+            <tr class="border-b border-zinc-800/50 last:border-b-0">
+              <td class="py-1.5 pr-3 text-zinc-400">{row.label}</td>
+              <td class="pr-3 font-mono font-bold text-zinc-100">{row.a}</td>
+              <td class="pr-3 font-mono font-bold text-zinc-100">{row.b}</td>
+              <td
+                class="text-right font-mono font-bold {row.aFaster == null
+                  ? 'text-zinc-500'
+                  : row.aFaster
+                    ? 'text-emerald-400'
+                    : 'text-red-400'}"
+              >
+                {row.delta}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
 </div>

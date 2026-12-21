@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use draggy_core::{DragMetrics, DriverRole, DriverStatus, FinalEntry, StandingEntry};
+use draggy_core::{DragMetrics, DriverRole, DriverStatus, FinalEntry, StandingEntry, TrailPoint};
 
 /// Live in-memory telemetry/timing state for a single driver in a room.
 #[derive(Debug, Clone)]
@@ -29,6 +29,7 @@ pub struct DriverLiveState {
     /// Map `(lap, gate_idx) -> race_time_ms` for exact checkpoint-based Gap / Interval calculation.
     pub gate_times: HashMap<(u16, u16), u64>,
     pub last_crossed_key: Option<(u16, u16)>,
+    pub trail: Vec<TrailPoint>,
 }
 
 impl DriverLiveState {
@@ -56,6 +57,7 @@ impl DriverLiveState {
             invalid_reasons: Vec::new(),
             gate_times: HashMap::new(),
             last_crossed_key: None,
+            trail: Vec::new(),
         }
     }
 
@@ -76,6 +78,7 @@ impl DriverLiveState {
         self.invalid_reasons.clear();
         self.gate_times.clear();
         self.last_crossed_key = None;
+        self.trail.clear();
     }
 }
 
@@ -198,7 +201,7 @@ pub fn compute_final_results(drivers: &[&DriverLiveState]) -> Vec<FinalEntry> {
                 drag_metrics: d.drag_metrics.clone(),
                 valid: d.valid,
                 invalid_reasons: d.invalid_reasons.clone(),
-                trail: Vec::new(),
+                trail: d.trail.clone(),
             })
         })
         .collect()
