@@ -21,7 +21,15 @@
   import ObsEditor from '../../lib/ObsEditor.svelte';
   import CompareRuns, { type CompareRunItem } from '../../lib/CompareRuns.svelte';
   import { exportDragyResultCardPng } from '../../lib/exportCard';
-  import { playPersonalBest, setSoundVolume } from '../../lib/sound';
+  import {
+    playFalseStart,
+    playFinish,
+    playGateSplit,
+    playLightGreen,
+    playLightRed,
+    playPersonalBest,
+    setSoundVolume,
+  } from '../../lib/sound';
 
   type Section = 'setup' | 'mode' | 'track' | 'race' | 'history' | 'hud' | 'settings' | 'logs';
   type SessionMode = 'solo' | 'multiplayer';
@@ -232,6 +240,9 @@
     }
   }
 
+  let prevLights = 0;
+  let prevSoundSeq = 0;
+
   onMount(async () => {
     const channel = new Channel<HudSnapshot>();
     channel.onmessage = (snap) => {
@@ -239,6 +250,25 @@
         hud = snap;
         recActive = snap.recorder_active;
         recGateCount = snap.recorder_gate_count;
+        // Web Audio cues for countdown lights & race events (native HUD is pure Win32 GDI)
+        setSoundVolume(snap.sound_volume ?? 0.7);
+        if (snap.sound_enabled) {
+          if (snap.lights_active !== prevLights) {
+            if (snap.lights_active >= 1 && snap.lights_active <= 5) playLightRed();
+            else if (snap.lights_active === 6) playLightGreen();
+            prevLights = snap.lights_active;
+          }
+          if (snap.sound_event_seq !== prevSoundSeq && snap.sound_event_seq > 0) {
+            prevSoundSeq = snap.sound_event_seq;
+            if (snap.sound_event_kind === 'pb') playPersonalBest();
+            else if (snap.sound_event_kind === 'gate') playGateSplit();
+            else if (snap.sound_event_kind === 'finish') playFinish();
+            else if (snap.sound_event_kind === 'false_start') playFalseStart();
+          }
+        } else {
+          prevLights = snap.lights_active;
+          prevSoundSeq = snap.sound_event_seq;
+        }
         if (snap.detected_vehicle && snap.detected_vehicle !== truckLabel) {
           truckLabel = snap.detected_vehicle;
         }
@@ -2708,30 +2738,17 @@
                 class="w-4 h-4 accent-amber-500"
               />
             </label>
-            <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
+            <div class="flex items-center justify-between pt-2 border-t border-zinc-800 text-[11px]">
               <div>
-                <div class="font-semibold text-zinc-200">{tr(lang, 'Софт-рендер HUD на CPU (фикс лагов на 90+ FPS)', 'CPU Software Render for HUD (fixes 90+ FPS GPU stutter)')}</div>
-                <div class="text-[11px] text-zinc-400">{tr(lang, 'Отключает конкуренцию с видеокартой при высокой нагрузке на GPU (требует перезапуска DRAGGY)', 'Avoids competing with the game for GPU time under high load (requires restarting DRAGGY)')}</div>
+                <div class="font-semibold text-emerald-400">
+                  ⚡ {tr(lang, 'Нативный Rust Win32 HUD активен', 'Native Rust Win32 HUD Active')}
+                </div>
+                <div class="text-zinc-400">
+                  {tr(lang, '5 отдельных прозрачных окон на CPU (0% нагрузки на видеокарту, без WebView2 — стабильные 60 FPS даже при 90–144+ FPS в игре)', '5 independent transparent CPU windows (0% GPU contention, no WebView2 — smooth 60 FPS even at 90–144+ game FPS)')}
+                </div>
               </div>
-              <input
-                type="checkbox"
-                bind:checked={hudSoftwareRender}
-                onchange={() => saveAppSettings()}
-                class="w-4 h-4 accent-amber-500"
-              />
-            </label>
-            <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
-              <div>
-                <div class="font-semibold text-zinc-200">{tr(lang, 'Размытие фона виджетов (Blur)', 'Widget Background Blur')}</div>
-                <div class="text-[11px] text-zinc-400">{tr(lang, 'Эффект матового стекла под виджетами HUD (может добавлять нагрузку на GPU при высоком FPS)', 'Frosted glass blur behind HUD widgets (may add GPU/DWM overhead at high FPS)')}</div>
-              </div>
-              <input
-                type="checkbox"
-                bind:checked={hudBlur}
-                onchange={() => saveAppSettings()}
-                class="w-4 h-4 accent-amber-500"
-              />
-            </label>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold shrink-0">0% GPU</span>
+            </div>
           </div>
 
           {#if hud?.widget_layout}

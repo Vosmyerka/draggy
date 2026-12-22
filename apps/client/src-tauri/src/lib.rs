@@ -1,3 +1,4 @@
+mod native_hud;
 mod obs_server;
 mod p2p;
 mod paths;
@@ -48,6 +49,38 @@ fn persist_widgets_layout(layout: &HudWidgetLayout) {
     if let Ok(json) = serde_json::to_string_pretty(layout) {
         let _ = std::fs::write(paths::widgets_layout_path(), json);
     }
+}
+
+pub(crate) fn persist_widgets_layout_pub(layout: &HudWidgetLayout) {
+    persist_widgets_layout(layout);
+}
+
+fn default_layout_for_primary_monitor() -> HudWidgetLayout {
+    let mut layout = HudWidgetLayout::default();
+    #[cfg(windows)]
+    let (w, h) = unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+        };
+        (
+            (GetSystemMetrics(SM_CXSCREEN) as f32).max(800.0),
+            (GetSystemMetrics(SM_CYSCREEN) as f32).max(600.0),
+        )
+    };
+    #[cfg(not(windows))]
+    let (w, h) = (1920.0_f32, 1080.0_f32);
+
+    layout.speedometer.x = (w - 290.0).max(20.0);
+    layout.speedometer.y = (h - 210.0).max(20.0);
+    layout.minimap.x = (w - 460.0).max(20.0);
+    layout.minimap.y = (h - 180.0).max(20.0);
+    layout.standings.x = 24.0;
+    layout.standings.y = 24.0;
+    layout.lights.x = (w * 0.5 - 110.0).max(20.0);
+    layout.lights.y = 28.0;
+    layout.speed_board.x = 24.0;
+    layout.speed_board.y = 280.0;
+    layout
 }
 
 fn load_obs_layout() -> ObsOverlayLayout {
@@ -395,23 +428,8 @@ fn reset_obs_layout(state: State<'_, AppStateWrapper>) -> ObsOverlayLayout {
 }
 
 #[tauri::command]
-fn reset_widget_layout(app: AppHandle, state: State<'_, AppStateWrapper>) -> HudWidgetLayout {
-    let mut layout = HudWidgetLayout::default();
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        if let Ok(size) = overlay.inner_size() {
-            let scale = overlay.scale_factor().unwrap_or(1.0) as f32;
-            let w = (size.width as f32 / scale).max(800.0);
-            let h = (size.height as f32 / scale).max(600.0);
-            layout.speedometer.x = (w - 280.0).max(20.0);
-            layout.speedometer.y = (h - 200.0).max(20.0);
-            layout.minimap.x = (w - 440.0).max(20.0);
-            layout.minimap.y = (h - 170.0).max(20.0);
-            layout.standings.x = 24.0;
-            layout.standings.y = 24.0;
-            layout.lights.x = (w * 0.5 - 120.0).max(20.0);
-            layout.lights.y = 28.0;
-        }
-    }
+fn reset_widget_layout(_app: AppHandle, state: State<'_, AppStateWrapper>) -> HudWidgetLayout {
+    let layout = default_layout_for_primary_monitor();
     persist_widgets_layout(&layout);
     let mut rt = state.0.lock().unwrap();
     rt.hud.widget_layout = layout.clone();
@@ -1461,15 +1479,15 @@ async fn install_scs_plugin(
 pub fn prepare_webview2_env() {
     #[cfg(windows)]
     {
+        use windows_sys::Win32::System::Threading::{
+            ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
+        };
+        unsafe {
+            let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+        }
         paths::migrate_legacy_files_if_needed();
-        let settings = load_app_settings();
         if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
-            let mut args = String::from(
-                "--no-proxy-server --host-resolver-rules=\"MAP *.localhost 127.0.0.1\"",
-            );
-            if settings.hud_software_render {
-                args.push_str(" --disable-gpu --disable-gpu-compositing");
-            }
+            let args = "--no-proxy-server --host-resolver-rules=\"MAP *.localhost 127.0.0.1\"";
             // SAFETY: called on the main thread at process startup before worker threads spawn.
             unsafe {
                 std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
@@ -1511,9 +1529,16 @@ pub fn run() {
         rt.hotkey_gate_code = settings.hotkey_gate;
         rt.hotkey_lights_code = settings.hotkey_lights;
         rt.hotkey_reset_code = settings.hotkey_reset;
+        if let Some(layout) = load_widgets_layout() {
+            rt.hud.widget_layout = layout;
+            rt.log("INFO", "Восстановлены сохранённые позиции виджетов HUD");
+        } else {
+            rt.hud.widget_layout = default_layout_for_primary_monitor();
+        }
     }
     spawn_telemetry_thread(runtime.clone());
     obs_server::spawn_obs_server(runtime.clone());
+    native_hud::spawn_native_hud(runtime.clone());
 
     let runtime_for_shortcut = runtime.clone();
     let runtime_for_setup = runtime.clone();
