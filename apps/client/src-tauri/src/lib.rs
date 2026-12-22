@@ -326,6 +326,7 @@ fn save_settings(
     rt.hud.language = settings.language.clone();
     rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
     rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
+    rt.hud.hud_blur = settings.hud_blur;
     rt.hud.auto_hide_hud = settings.auto_hide_hud;
     rt.hud.sound_enabled = settings.sound_enabled;
     rt.hud.sound_volume = settings.sound_volume.clamp(0.0, 1.0);
@@ -1455,6 +1456,28 @@ async fn install_scs_plugin(
     res
 }
 
+/// Configure WebView2 browser flags before the Tauri runtime initializes.
+/// Must be called on the main thread from `main()` before `run()`.
+pub fn prepare_webview2_env() {
+    #[cfg(windows)]
+    {
+        paths::migrate_legacy_files_if_needed();
+        let settings = load_app_settings();
+        if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+            let mut args = String::from(
+                "--no-proxy-server --host-resolver-rules=\"MAP *.localhost 127.0.0.1\"",
+            );
+            if settings.hud_software_render {
+                args.push_str(" --disable-gpu --disable-gpu-compositing");
+            }
+            // SAFETY: called on the main thread at process startup before worker threads spawn.
+            unsafe {
+                std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Ensure Documents\DRAGGY exists and copy any legacy files from next to .exe on first run
@@ -1476,6 +1499,7 @@ pub fn run() {
         rt.hud.obs_layout = obs_layout;
         rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
         rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
+        rt.hud.hud_blur = settings.hud_blur;
         rt.hud.auto_hide_hud = settings.auto_hide_hud;
         rt.hud.sound_enabled = settings.sound_enabled;
         rt.hud.sound_volume = settings.sound_volume.clamp(0.0, 1.0);

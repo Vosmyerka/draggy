@@ -176,6 +176,7 @@ export interface AppSettings {
   github_repo: string;
   hud_scale: number;
   hud_opacity: number;
+  hud_blur?: boolean;
   auto_hide_hud: boolean;
   sound_enabled: boolean;
   sound_volume: number;
@@ -187,6 +188,8 @@ export interface AppSettings {
   hotkey_reset: string;
   discord_webhook: string;
   language: 'auto' | 'ru' | 'en';
+  hud_software_render?: boolean;
+  hud_blur?: boolean;
 }
 
 export interface RaceHistoryRecord {
@@ -265,6 +268,7 @@ export interface HudSnapshot {
   obs_layout?: ObsOverlayLayout;
   hud_scale: number;
   hud_opacity: number;
+  hud_blur?: boolean;
   auto_hide_hud: boolean;
   game_window_focused: boolean;
   sound_enabled: boolean;

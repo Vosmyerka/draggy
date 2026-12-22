@@ -38,6 +38,11 @@
   );
   let hudScale = $derived(hud?.hud_scale ?? 1.0);
   let hudOpacity = $derived(hud?.hud_opacity ?? 0.9);
+  let hudCardBg = $derived(
+    hud?.hud_blur
+      ? 'bg-zinc-950/80 backdrop-blur-sm'
+      : 'bg-zinc-950/92',
+  );
   let prevLights = 0;
   let prevSoundSeq = 0;
 
@@ -59,44 +64,60 @@
   } | null>(null);
 
   let unmounted = false;
+  let pendingSnap: HudSnapshot | null = null;
+  let rafId = 0;
+
+  function applyHudSnapshot(snap: HudSnapshot) {
+    hud = snap;
+
+    // Web Audio cues for countdown lights & race events
+    setSoundVolume(snap.sound_volume ?? 0.7);
+    if (snap.sound_enabled) {
+      if (snap.lights_active !== prevLights) {
+        if (snap.lights_active >= 1 && snap.lights_active <= 5) playLightRed();
+        else if (snap.lights_active === 6) playLightGreen();
+        prevLights = snap.lights_active;
+      }
+      if (snap.sound_event_seq !== prevSoundSeq && snap.sound_event_seq > 0) {
+        prevSoundSeq = snap.sound_event_seq;
+        if (snap.sound_event_kind === 'pb') playPersonalBest();
+        else if (snap.sound_event_kind === 'gate') playGateSplit();
+        else if (snap.sound_event_kind === 'finish') playFinish();
+        else if (snap.sound_event_kind === 'false_start') playFalseStart();
+      }
+    } else {
+      prevLights = snap.lights_active;
+      prevSoundSeq = snap.sound_event_seq;
+    }
+
+    // Only overwrite local layout from backend when user is not actively dragging a widget
+    if (!dragging && snap.widget_layout) {
+      layout = {
+        speedometer: { ...snap.widget_layout.speedometer },
+        minimap: { ...snap.widget_layout.minimap },
+        standings: { ...snap.widget_layout.standings },
+        lights: { ...snap.widget_layout.lights },
+        speed_board: snap.widget_layout.speed_board
+          ? { ...snap.widget_layout.speed_board }
+          : { x: 24, y: 280, visible: false },
+      };
+    }
+  }
 
   onMount(async () => {
     const channel = new Channel<HudSnapshot>();
     channel.onmessage = (snap) => {
       if (unmounted) return;
-      hud = snap;
-
-      // Web Audio cues for countdown lights & race events
-      setSoundVolume(snap.sound_volume ?? 0.7);
-      if (snap.sound_enabled) {
-        if (snap.lights_active !== prevLights) {
-          if (snap.lights_active >= 1 && snap.lights_active <= 5) playLightRed();
-          else if (snap.lights_active === 6) playLightGreen();
-          prevLights = snap.lights_active;
-        }
-        if (snap.sound_event_seq !== prevSoundSeq && snap.sound_event_seq > 0) {
-          prevSoundSeq = snap.sound_event_seq;
-          if (snap.sound_event_kind === 'pb') playPersonalBest();
-          else if (snap.sound_event_kind === 'gate') playGateSplit();
-          else if (snap.sound_event_kind === 'finish') playFinish();
-          else if (snap.sound_event_kind === 'false_start') playFalseStart();
-        }
-      } else {
-        prevLights = snap.lights_active;
-        prevSoundSeq = snap.sound_event_seq;
-      }
-
-      // Only overwrite local layout from backend when user is not actively dragging a widget
-      if (!dragging && snap.widget_layout) {
-        layout = {
-          speedometer: { ...snap.widget_layout.speedometer },
-          minimap: { ...snap.widget_layout.minimap },
-          standings: { ...snap.widget_layout.standings },
-          lights: { ...snap.widget_layout.lights },
-          speed_board: snap.widget_layout.speed_board
-            ? { ...snap.widget_layout.speed_board }
-            : { x: 24, y: 280, visible: false },
-        };
+      // Coalesce rapid IPC frames via requestAnimationFrame so stale frames never pile up under GPU load
+      pendingSnap = snap;
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          if (unmounted || !pendingSnap) return;
+          const latest = pendingSnap;
+          pendingSnap = null;
+          applyHudSnapshot(latest);
+        });
       }
     };
     try {
@@ -108,6 +129,10 @@
 
   onDestroy(() => {
     unmounted = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
   });
 
   function startDrag(key: WidgetKey, e: PointerEvent) {
@@ -287,7 +312,7 @@
         </div>
       {/if}
 
-      <div class="rounded-xl bg-zinc-950/85 border border-zinc-800/90 backdrop-blur-sm p-2.5 shadow-xl">
+      <div class="rounded-xl {hudCardBg} border border-zinc-800/90 p-2.5 shadow-xl">
         <div class="flex items-center justify-between text-[10px] font-bold tracking-wider text-zinc-400 uppercase pb-1.5 mb-1 border-b border-zinc-800">
           <span>LIVE TIMING {hud?.room_code ? `· ${hud.room_code}` : ''}</span>
           <span>LAP {hud?.current_lap ?? 1}/{hud?.total_laps || 1}</span>
@@ -381,7 +406,7 @@
         </div>
       {/if}
 
-      <div class="rounded-xl bg-zinc-950/85 border border-zinc-800/90 backdrop-blur-sm p-3 shadow-2xl tabular-nums">
+      <div class="rounded-xl {hudCardBg} border border-zinc-800/90 p-3 shadow-2xl tabular-nums">
         <div class="flex items-baseline justify-between border-b border-zinc-800 pb-2 mb-2">
           <div>
             <div class="text-3xl font-black leading-none text-amber-400">
@@ -400,7 +425,7 @@
         <!-- RPM bar -->
         <div class="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden mb-2">
           <div
-            class="h-full bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500 transition-all duration-75"
+            class="h-full bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500"
             style="width: {Math.min(100, ((hud?.rpm ?? 0) / Math.max(1, hud?.rpm_max ?? 2200)) * 100)}%"
           ></div>
         </div>
@@ -519,7 +544,7 @@
         </div>
       {/if}
 
-      <div class="rounded-xl bg-zinc-950/85 border border-zinc-800/90 backdrop-blur-sm p-2.5 shadow-xl">
+      <div class="rounded-xl {hudCardBg} border border-zinc-800/90 p-2.5 shadow-xl">
         <div class="flex items-center justify-between text-[10px] font-bold tracking-wider text-sky-400 uppercase pb-1.5 mb-1.5 border-b border-zinc-800">
           <span>⚡ {tr(lang, 'СКОРОСТЬ УЧАСТНИКОВ', 'LIVE SPEED BOARD')}</span>
           <span>{spd.unit}</span>

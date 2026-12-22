@@ -107,6 +107,12 @@ pub struct AppSettings {
     /// "auto" (system language) | "ru" | "en"
     #[serde(default = "default_language")]
     pub language: String,
+    /// Run WebView2 with `--disable-gpu --disable-gpu-compositing` to prevent 90+ FPS GPU starvation.
+    #[serde(default = "default_true")]
+    pub hud_software_render: bool,
+    /// Optional CSS backdrop-blur on HUD overlay widgets (off by default for lower GPU/DWM overhead).
+    #[serde(default)]
+    pub hud_blur: bool,
 }
 
 impl Default for AppSettings {
@@ -131,6 +137,8 @@ impl Default for AppSettings {
             hotkey_reset: "F8".into(),
             discord_webhook: String::new(),
             language: "auto".into(),
+            hud_software_render: true,
+            hud_blur: false,
         }
     }
 }
@@ -289,6 +297,7 @@ pub struct HudSnapshot {
     pub obs_layout: ObsOverlayLayout,
     pub hud_scale: f32,
     pub hud_opacity: f32,
+    pub hud_blur: bool,
     pub auto_hide_hud: bool,
     pub game_window_focused: bool,
     pub sound_enabled: bool,
@@ -362,6 +371,7 @@ impl Default for HudSnapshot {
             obs_layout: ObsOverlayLayout::default(),
             hud_scale: 1.0,
             hud_opacity: 0.9,
+            hud_blur: false,
             auto_hide_hud: false,
             game_window_focused: true,
             sound_enabled: true,

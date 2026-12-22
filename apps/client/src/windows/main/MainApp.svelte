@@ -74,6 +74,8 @@
   let githubRepo = $state('Vosmyerka/draggy');
   let hudScale = $state(1.0);
   let hudOpacity = $state(0.9);
+  let hudSoftwareRender = $state(true);
+  let hudBlur = $state(false);
   let autoHideHud = $state(false);
   let soundEnabled = $state(true);
   let soundVolume = $state(0.7);
@@ -258,6 +260,8 @@
       githubRepo = saved.github_repo && saved.github_repo.trim().length > 0 ? saved.github_repo : 'Vosmyerka/draggy';
       hudScale = saved.hud_scale ?? 1.0;
       hudOpacity = saved.hud_opacity ?? 0.9;
+      hudSoftwareRender = saved.hud_software_render ?? true;
+      hudBlur = saved.hud_blur ?? false;
       autoHideHud = saved.auto_hide_hud ?? false;
       soundEnabled = saved.sound_enabled ?? true;
       soundVolume = saved.sound_volume ?? 0.7;
@@ -378,6 +382,8 @@
           hotkey_reset: hotkeyReset,
           discord_webhook: discordWebhook.trim(),
           language,
+          hud_software_render: hudSoftwareRender,
+          hud_blur: hudBlur,
         },
       });
       statusMsg = tr(lang, 'Настройки сохранены', 'Settings saved');
@@ -2698,6 +2704,30 @@
               <input
                 type="checkbox"
                 bind:checked={autoHideHud}
+                onchange={() => saveAppSettings()}
+                class="w-4 h-4 accent-amber-500"
+              />
+            </label>
+            <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
+              <div>
+                <div class="font-semibold text-zinc-200">{tr(lang, 'Софт-рендер HUD на CPU (фикс лагов на 90+ FPS)', 'CPU Software Render for HUD (fixes 90+ FPS GPU stutter)')}</div>
+                <div class="text-[11px] text-zinc-400">{tr(lang, 'Отключает конкуренцию с видеокартой при высокой нагрузке на GPU (требует перезапуска DRAGGY)', 'Avoids competing with the game for GPU time under high load (requires restarting DRAGGY)')}</div>
+              </div>
+              <input
+                type="checkbox"
+                bind:checked={hudSoftwareRender}
+                onchange={() => saveAppSettings()}
+                class="w-4 h-4 accent-amber-500"
+              />
+            </label>
+            <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
+              <div>
+                <div class="font-semibold text-zinc-200">{tr(lang, 'Размытие фона виджетов (Blur)', 'Widget Background Blur')}</div>
+                <div class="text-[11px] text-zinc-400">{tr(lang, 'Эффект матового стекла под виджетами HUD (может добавлять нагрузку на GPU при высоком FPS)', 'Frosted glass blur behind HUD widgets (may add GPU/DWM overhead at high FPS)')}</div>
+              </div>
+              <input
+                type="checkbox"
+                bind:checked={hudBlur}
                 onchange={() => saveAppSettings()}
                 class="w-4 h-4 accent-amber-500"
               />
