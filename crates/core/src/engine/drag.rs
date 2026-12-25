@@ -80,6 +80,7 @@ pub struct DragEngine {
     roll_40_80_mph_ms: Option<u64>,
     max_speed_kph: f32,
     false_started: bool,
+    multiplayer_locked: bool,
 }
 
 impl DragEngine {
@@ -111,6 +112,31 @@ impl DragEngine {
             roll_40_80_mph_ms: None,
             max_speed_kph: 0.0,
             false_started: false,
+            multiplayer_locked: false,
+        }
+    }
+
+    pub fn set_multiplayer_locked(&mut self, locked: bool) {
+        self.multiplayer_locked = locked;
+        if locked && matches!(self.state, DragState::Staged) {
+            self.state = DragState::Idle;
+        }
+    }
+
+    pub fn arm_rolling_start(&mut self) {
+        self.reset();
+        self.state = DragState::Staged;
+    }
+
+    pub fn is_in_start_zone(&self, snap: &TelemetrySnapshot) -> bool {
+        if !snap.sdk_active {
+            return false;
+        }
+        let stopped = snap.speed_mps.abs() <= 0.5;
+        if let Some(zone) = &self.track.start_zone {
+            snap.pos_xz().distance(zone.center) <= zone.radius_m && stopped
+        } else {
+            stopped
         }
     }
 
@@ -190,6 +216,11 @@ impl DragEngine {
 
         match self.state {
             DragState::Idle => {
+                if self.multiplayer_locked {
+                    // In multiplayer, only Judge/Admin countdown or rolling start can launch the timer
+                    self.prev = Some(*snap);
+                    return events;
+                }
                 match self.track.start_type {
                     StartType::AutoRollout => {
                         if let Some(zone) = &self.track.start_zone {

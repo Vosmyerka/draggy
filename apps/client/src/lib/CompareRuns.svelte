@@ -2,6 +2,7 @@
   import type { FinalEntry, TrailPoint } from './types';
   import { formatMs } from './types';
   import { tr, type Lang } from './i18n';
+  import TrailMap from './TrailMap.svelte';
 
   export interface CompareRunItem {
     id: string;
@@ -12,16 +13,17 @@
 
   let {
     runA,
-    runB,
+    runB = null,
     useMph = false,
     lang = 'ru',
   }: {
     runA: CompareRunItem;
-    runB: CompareRunItem;
+    runB?: CompareRunItem | null;
     useMph?: boolean;
     lang?: Lang;
   } = $props();
 
+  const isCompare = $derived(runB != null);
   const unit = $derived(useMph ? 'MPH' : 'KM/H');
   const conv = (kph: number) => (useMph ? kph * 0.621371 : kph);
 
@@ -35,6 +37,14 @@
     dist: number;
     fromGear: number;
     toGear: number;
+  }
+
+  interface GearStatRow {
+    gear: number;
+    distM: number;
+    pct: number;
+    minSpeed: number;
+    maxSpeed: number;
   }
 
   function buildSpeedDist(trail: TrailPoint[]): SpeedDistPoint[] {
@@ -59,7 +69,7 @@
         prevGear = p.gear;
         continue;
       }
-      if (p.gear !== prevGear && p.dist - lastShiftDist >= 4) {
+      if (p.gear !== prevGear && p.dist - lastShiftDist >= 2) {
         shifts.push({ dist: p.dist, fromGear: prevGear, toGear: p.gear });
         lastShiftDist = p.dist;
         prevGear = p.gear;
@@ -68,11 +78,50 @@
     return shifts;
   }
 
+  function computeGearStats(pts: SpeedDistPoint[]): GearStatRow[] {
+    if (pts.length < 2) return [];
+    const totalDist = Math.max(1, pts[pts.length - 1].dist);
+    const map = new Map<number, { distM: number; minSpeed: number; maxSpeed: number }>();
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p.gear <= 0) continue;
+      const seg = i > 0 ? Math.max(0, p.dist - pts[i - 1].dist) : 0;
+      const prev = map.get(p.gear);
+      if (!prev) {
+        map.set(p.gear, { distM: seg, minSpeed: p.speed, maxSpeed: p.speed });
+      } else {
+        prev.distM += seg;
+        if (p.speed < prev.minSpeed) prev.minSpeed = p.speed;
+        if (p.speed > prev.maxSpeed) prev.maxSpeed = p.speed;
+      }
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([gear, st]) => ({
+        gear,
+        distM: st.distM,
+        pct: Math.min(100, (st.distM / totalDist) * 100),
+        minSpeed: st.minSpeed,
+        maxSpeed: st.maxSpeed,
+      }));
+  }
+
+  function computeAvgSpeed(pts: SpeedDistPoint[], totalMs: number | null): number {
+    if (pts.length >= 2 && totalMs && totalMs > 0) {
+      const distM = pts[pts.length - 1].dist;
+      const avgKph = (distM / (totalMs / 1000)) * 3.6;
+      return conv(avgKph);
+    }
+    if (pts.length > 0) {
+      return pts.reduce((acc, p) => acc + p.speed, 0) / pts.length;
+    }
+    return 0;
+  }
+
   function sampleAtDist(pts: SpeedDistPoint[], dist: number): SpeedDistPoint | null {
     if (pts.length === 0) return null;
     if (dist <= pts[0].dist) return pts[0];
     if (dist >= pts[pts.length - 1].dist) return pts[pts.length - 1];
-    // Binary search
     let lo = 0;
     let hi = pts.length - 1;
     while (lo + 1 < hi) {
@@ -92,17 +141,16 @@
   }
 
   const sdA = $derived(buildSpeedDist(runA.entry.trail ?? []));
-  const sdB = $derived(buildSpeedDist(runB.entry.trail ?? []));
+  const sdB = $derived(runB ? buildSpeedDist(runB.entry.trail ?? []) : []);
   const shiftsA = $derived(extractGearShifts(sdA));
   const shiftsB = $derived(extractGearShifts(sdB));
+  const gearStatsA = $derived(computeGearStats(sdA));
+  const gearStatsB = $derived(computeGearStats(sdB));
 
-  const maxDist = $derived(
-    Math.max(
-      sdA.length ? sdA[sdA.length - 1].dist : 100,
-      sdB.length ? sdB[sdB.length - 1].dist : 100,
-      50,
-    ),
-  );
+  const distA = $derived(sdA.length ? sdA[sdA.length - 1].dist : 0);
+  const distB = $derived(sdB.length ? sdB[sdB.length - 1].dist : 0);
+
+  const maxDist = $derived(Math.max(distA || 100, distB || 100, 50));
   const maxSpeed = $derived(
     Math.max(
       ...sdA.map((p) => p.speed),
@@ -111,7 +159,6 @@
     ),
   );
 
-  // Interactive Zoom & Pan state (distance window [viewStart, viewEnd])
   let zoom = $state(1);
   let panStart = $state(0);
   let showShiftsA = $state(true);
@@ -120,10 +167,9 @@
   let panning = $state<{ startClientX: number; origPanStart: number } | null>(null);
   let svgEl = $state<SVGSVGElement | null>(null);
 
-  // Reset zoom when runs change
   $effect(() => {
     void runA.id;
-    void runB.id;
+    void runB?.id;
     zoom = 1;
     panStart = 0;
     hoverDist = null;
@@ -133,9 +179,8 @@
   const viewStart = $derived(Math.max(0, Math.min(maxDist - viewSpan, panStart)));
   const viewEnd = $derived(viewStart + viewSpan);
 
-  // SVG Speed vs Distance chart dimensions
   const CW = 600;
-  const CH = 225;
+  const CH = 230;
   const CPAD_L = 38;
   const CPAD_R = 14;
   const CPAD_T = 22;
@@ -203,11 +248,10 @@
   }
 
   const hoverA = $derived(hoverDist != null ? sampleAtDist(sdA, hoverDist) : null);
-  const hoverB = $derived(hoverDist != null ? sampleAtDist(sdB, hoverDist) : null);
+  const hoverB = $derived(isCompare && hoverDist != null ? sampleAtDist(sdB, hoverDist) : null);
 
-  // Combined Map Bounds
   const mapBounds = $derived.by(() => {
-    const all = [...(runA.entry.trail ?? []), ...(runB.entry.trail ?? [])];
+    const all = [...(runA.entry.trail ?? []), ...(runB?.entry.trail ?? [])];
     if (all.length < 2) return null;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const p of all) {
@@ -235,8 +279,9 @@
   }
 
   const timeA = $derived(runA.entry.total_ms ?? runA.entry.best_lap_ms ?? null);
-  const timeB = $derived(runB.entry.total_ms ?? runB.entry.best_lap_ms ?? null);
+  const timeB = $derived(runB ? (runB.entry.total_ms ?? runB.entry.best_lap_ms ?? null) : null);
   const deltaMs = $derived(timeA != null && timeB != null ? timeA - timeB : null);
+
   const peakA = $derived(
     sdA.length
       ? Math.max(...sdA.map((p) => p.speed))
@@ -245,16 +290,23 @@
         : 0,
   );
   const peakB = $derived(
-    sdB.length
-      ? Math.max(...sdB.map((p) => p.speed))
-      : runB.entry.drag_metrics
-        ? conv(runB.entry.drag_metrics.max_speed_kph)
-        : 0,
+    runB
+      ? sdB.length
+        ? Math.max(...sdB.map((p) => p.speed))
+        : runB.entry.drag_metrics
+          ? conv(runB.entry.drag_metrics.max_speed_kph)
+          : 0
+      : 0,
   );
+
+  const avgA = $derived(computeAvgSpeed(sdA, timeA));
+  const avgB = $derived(runB ? computeAvgSpeed(sdB, timeB) : 0);
+  const topGearA = $derived(sdA.reduce((m, p) => Math.max(m, p.gear), 0));
+  const topGearB = $derived(sdB.reduce((m, p) => Math.max(m, p.gear), 0));
 
   const metricRows = $derived.by(() => {
     const dmA = runA.entry.drag_metrics;
-    const dmB = runB.entry.drag_metrics;
+    const dmB = runB?.entry.drag_metrics;
     const rows: Array<{
       label: string;
       a: string;
@@ -265,7 +317,7 @@
 
     const addMsRow = (label: string, vA?: number | null, vB?: number | null) => {
       if (vA == null && vB == null) return;
-      const d = vA != null && vB != null ? vA - vB : null;
+      const d = isCompare && vA != null && vB != null ? vA - vB : null;
       rows.push({
         label,
         a: formatMs(vA),
@@ -275,61 +327,242 @@
       });
     };
 
+    const addNumRow = (
+      label: string,
+      vA: number | null | undefined,
+      vB: number | null | undefined,
+      suffix: string,
+      higherBetter = true,
+      digits = 1,
+    ) => {
+      if (vA == null && vB == null) return;
+      const d = isCompare && vA != null && vB != null ? vA - vB : null;
+      rows.push({
+        label,
+        a: vA != null ? `${vA.toFixed(digits)}${suffix}` : '—',
+        b: vB != null ? `${vB.toFixed(digits)}${suffix}` : '—',
+        delta: d != null ? `${d >= 0 ? '+' : ''}${d.toFixed(digits)}${suffix}` : '—',
+        aFaster: d != null ? (higherBetter ? d >= 0 : d <= 0) : null,
+      });
+    };
+
     addMsRow(tr(lang, 'Итоговое время', 'Total Time'), timeA, timeB);
+    addMsRow(tr(lang, 'Лучший круг', 'Best Lap'), runA.entry.best_lap_ms, runB?.entry.best_lap_ms);
+    addMsRow(tr(lang, 'Реакция', 'Reaction Time'), dmA?.reaction_ms, dmB?.reaction_ms);
+
+    // Acceleration splits
     addMsRow(
       useMph ? '0–60 MPH' : '0–100 KM/H',
       useMph ? dmA?.zero_to_60_mph_ms : dmA?.zero_to_100_kph_ms,
       useMph ? dmB?.zero_to_60_mph_ms : dmB?.zero_to_100_kph_ms,
     );
-    addMsRow('60 ft', dmA?.sixty_ft_ms, dmB?.sixty_ft_ms);
-    addMsRow('1/8 mi', dmA?.eighth_mile_ms, dmB?.eighth_mile_ms);
+    addMsRow('0–100 MPH', dmA?.zero_to_100_mph_ms, dmB?.zero_to_100_mph_ms);
+    addMsRow('60 ft (18.3m)', dmA?.sixty_ft_ms, dmB?.sixty_ft_ms);
+    addMsRow('1/8 mi (201m)', dmA?.eighth_mile_ms, dmB?.eighth_mile_ms);
+    addNumRow(
+      `1/8 mi Trap (${unit})`,
+      dmA?.eighth_mile_trap_kph != null ? conv(dmA.eighth_mile_trap_kph) : null,
+      dmB?.eighth_mile_trap_kph != null ? conv(dmB.eighth_mile_trap_kph) : null,
+      ` ${unit}`,
+    );
     addMsRow('1/4 mi (402m)', dmA?.quarter_mile_ms, dmB?.quarter_mile_ms);
-    addMsRow(tr(lang, 'Реакция', 'Reaction'), dmA?.reaction_ms, dmB?.reaction_ms);
-    addMsRow(tr(lang, 'Лучший круг', 'Best Lap'), runA.entry.best_lap_ms, runB.entry.best_lap_ms);
+    addNumRow(
+      `1/4 mi Trap (${unit})`,
+      dmA?.quarter_mile_trap_kph != null ? conv(dmA.quarter_mile_trap_kph) : null,
+      dmB?.quarter_mile_trap_kph != null ? conv(dmB.quarter_mile_trap_kph) : null,
+      ` ${unit}`,
+    );
+    addMsRow('1/2 mi (804m)', dmA?.half_mile_ms, dmB?.half_mile_ms);
+    addNumRow(
+      `1/2 mi Trap (${unit})`,
+      dmA?.half_mile_trap_kph != null ? conv(dmA.half_mile_trap_kph) : null,
+      dmB?.half_mile_trap_kph != null ? conv(dmB.half_mile_trap_kph) : null,
+      ` ${unit}`,
+    );
+    addMsRow('1 km (1000m)', dmA?.km_1_ms, dmB?.km_1_ms);
+    addNumRow(
+      `1 km Trap (${unit})`,
+      dmA?.km_1_trap_kph != null ? conv(dmA.km_1_trap_kph) : null,
+      dmB?.km_1_trap_kph != null ? conv(dmB.km_1_trap_kph) : null,
+      ` ${unit}`,
+    );
 
-    if (peakA > 0 || peakB > 0) {
-      const ds = peakA - peakB;
-      rows.push({
-        label: tr(lang, `Макс. скорость (${unit})`, `Max Speed (${unit})`),
-        a: peakA > 0 ? `${peakA.toFixed(1)}` : '—',
-        b: peakB > 0 ? `${peakB.toFixed(1)}` : '—',
-        delta: peakA > 0 && peakB > 0 ? `${ds >= 0 ? '+' : ''}${ds.toFixed(1)}` : '—',
-        aFaster: peakA > 0 && peakB > 0 ? ds >= 0 : null,
-      });
+    // Roll-on splits
+    addMsRow(
+      useMph ? 'Roll 40–80 MPH' : 'Roll 60–100 KM/H',
+      useMph ? dmA?.roll_40_80_mph_ms : dmA?.roll_60_100_kph_ms,
+      useMph ? dmB?.roll_40_80_mph_ms : dmB?.roll_60_100_kph_ms,
+    );
+    addMsRow(
+      useMph ? 'Roll 60–130 MPH' : 'Roll 100–200 KM/H',
+      useMph ? dmA?.roll_60_130_mph_ms : dmA?.roll_100_200_kph_ms,
+      useMph ? dmB?.roll_60_130_mph_ms : dmB?.roll_100_200_kph_ms,
+    );
+
+    // Braking splits
+    addMsRow(
+      useMph ? tr(lang, 'Торможение 60–0 (время)', 'Brake 60–0 (time)') : tr(lang, 'Торможение 100–0 (время)', 'Brake 100–0 (time)'),
+      useMph ? dmA?.brake_60_0_mph_ms : dmA?.brake_100_0_kph_ms,
+      useMph ? dmB?.brake_60_0_mph_ms : dmB?.brake_100_0_kph_ms,
+    );
+    addNumRow(
+      useMph ? tr(lang, 'Торможение 60–0 (путь)', 'Brake 60–0 (dist)') : tr(lang, 'Торможение 100–0 (путь)', 'Brake 100–0 (dist)'),
+      useMph ? dmA?.brake_60_0_mph_m : dmA?.brake_100_0_kph_m,
+      useMph ? dmB?.brake_60_0_mph_m : dmB?.brake_100_0_kph_m,
+      tr(lang, ' м', ' m'),
+      false,
+    );
+
+    // Speed, Distance, Elevation, Gears
+    addNumRow(
+      tr(lang, `Макс. скорость (${unit})`, `Max Speed (${unit})`),
+      peakA > 0 ? peakA : null,
+      peakB > 0 ? peakB : null,
+      '',
+    );
+    addNumRow(
+      tr(lang, `Средняя скорость (${unit})`, `Avg Speed (${unit})`),
+      avgA > 0 ? avgA : null,
+      avgB > 0 ? avgB : null,
+      '',
+    );
+    addNumRow(
+      tr(lang, 'Пройденная дистанция', 'Distance Covered'),
+      distA > 0 ? distA : null,
+      distB > 0 ? distB : null,
+      tr(lang, ' м', ' m'),
+      true,
+      0,
+    );
+    addNumRow(
+      tr(lang, 'Перепад высоты ΔY', 'Elevation ΔY'),
+      dmA?.elevation_delta_m,
+      dmB?.elevation_delta_m,
+      tr(lang, ' м', ' m'),
+      true,
+      1,
+    );
+    if (shiftsA.length > 0 || shiftsB.length > 0) {
+      addNumRow(
+        tr(lang, 'Переключений передач', 'Gear Shifts'),
+        shiftsA.length,
+        isCompare ? shiftsB.length : null,
+        '',
+        false,
+        0,
+      );
     }
+    if (topGearA > 0 || topGearB > 0) {
+      addNumRow(
+        tr(lang, 'Макс. передача', 'Top Gear'),
+        topGearA > 0 ? topGearA : null,
+        isCompare && topGearB > 0 ? topGearB : null,
+        '',
+        true,
+        0,
+      );
+    }
+    if ((runA.entry.penalty_ms ?? 0) > 0 || (runB?.entry.penalty_ms ?? 0) > 0) {
+      addMsRow(
+        tr(lang, 'Штрафное время', 'Penalty Time'),
+        runA.entry.penalty_ms ?? 0,
+        isCompare ? (runB?.entry.penalty_ms ?? 0) : null,
+      );
+    }
+
     return rows;
   });
 </script>
 
 <div class="p-4 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-4 text-xs">
+  <!-- Header -->
   <div class="flex flex-wrap items-center justify-between gap-3">
-    <div class="flex items-center gap-4">
+    <div class="flex flex-wrap items-center gap-4">
       <div class="flex items-center gap-2">
         <span class="w-3 h-3 rounded-full bg-amber-400"></span>
         <div>
-          <div class="font-bold text-amber-400">A: {runA.entry.name}</div>
+          <div class="font-bold text-amber-400">
+            {isCompare ? 'A: ' : ''}{runA.entry.name}
+            {#if !runA.entry.valid}
+              <span class="ml-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">⚠️ INVALID</span>
+            {/if}
+            {#if runA.entry.false_start}
+              <span class="ml-1 px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">🚨 FS</span>
+            {/if}
+          </div>
           <div class="text-[10px] text-zinc-400">
-            {runA.trackName} {runA.entry.vehicle_name ? `· ${runA.entry.vehicle_name}` : ''} · {formatMs(timeA)} · max {peakA.toFixed(0)} {unit}
+            {runA.trackName} {runA.entry.vehicle_name ? `· ${runA.entry.vehicle_name}` : ''} · {formatMs(timeA)} · max {peakA.toFixed(1)} {unit}
           </div>
         </div>
       </div>
-      <div class="flex items-center gap-2">
-        <span class="w-3 h-3 rounded-full bg-sky-400"></span>
-        <div>
-          <div class="font-bold text-sky-400">B: {runB.entry.name}</div>
-          <div class="text-[10px] text-zinc-400">
-            {runB.trackName} {runB.entry.vehicle_name ? `· ${runB.entry.vehicle_name}` : ''} · {formatMs(timeB)} · max {peakB.toFixed(0)} {unit}
+
+      {#if runB}
+        <div class="flex items-center gap-2">
+          <span class="w-3 h-3 rounded-full bg-sky-400"></span>
+          <div>
+            <div class="font-bold text-sky-400">
+              B: {runB.entry.name}
+              {#if !runB.entry.valid}
+                <span class="ml-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">⚠️ INVALID</span>
+              {/if}
+              {#if runB.entry.false_start}
+                <span class="ml-1 px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">🚨 FS</span>
+              {/if}
+            </div>
+            <div class="text-[10px] text-zinc-400">
+              {runB.trackName} {runB.entry.vehicle_name ? `· ${runB.entry.vehicle_name}` : ''} · {formatMs(timeB)} · max {peakB.toFixed(1)} {unit}
+            </div>
           </div>
         </div>
-      </div>
+      {/if}
     </div>
 
-    {#if deltaMs != null}
+    {#if isCompare && deltaMs != null}
       <div class="px-3 py-1.5 rounded-xl font-mono font-bold {deltaMs <= 0 ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'}">
         A vs B: {deltaMs <= 0 ? '-' : '+'}{(Math.abs(deltaMs) / 1000).toFixed(3)}s
       </div>
+    {:else}
+      <div class="text-[11px] text-zinc-500 font-mono">
+        {runA.finishedAt.slice(0, 16).replace('T', ' ')}
+      </div>
     {/if}
   </div>
+
+  <!-- Quick Summary KPI Cards (especially great in single-run mode!) -->
+  <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 tabular-nums">
+    <div class="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+      <div class="text-[10px] text-zinc-500 uppercase">{tr(lang, 'Время', 'Time')}</div>
+      <div class="text-base font-black text-emerald-400 font-mono">{formatMs(timeA)}</div>
+    </div>
+    <div class="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+      <div class="text-[10px] text-zinc-500 uppercase">{tr(lang, 'Макс.', 'Max')} {unit}</div>
+      <div class="text-base font-black text-amber-400 font-mono">{peakA > 0 ? peakA.toFixed(1) : '—'}</div>
+    </div>
+    <div class="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+      <div class="text-[10px] text-zinc-500 uppercase">{tr(lang, 'Средняя', 'Avg')} {unit}</div>
+      <div class="text-base font-black text-sky-400 font-mono">{avgA > 0 ? avgA.toFixed(1) : '—'}</div>
+    </div>
+    <div class="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+      <div class="text-[10px] text-zinc-500 uppercase">{tr(lang, 'Дистанция', 'Distance')}</div>
+      <div class="text-base font-black text-zinc-100 font-mono">{distA > 0 ? `${Math.round(distA)}${tr(lang, 'м', 'm')}` : '—'}</div>
+    </div>
+    <div class="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+      <div class="text-[10px] text-zinc-500 uppercase">{tr(lang, 'Переключения', 'Shifts')}</div>
+      <div class="text-base font-black text-purple-300 font-mono">{shiftsA.length} {topGearA > 0 ? `(G${topGearA})` : ''}</div>
+    </div>
+    <div class="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+      <div class="text-[10px] text-zinc-500 uppercase">{tr(lang, 'Статус', 'Status')}</div>
+      <div class="text-sm font-black uppercase {runA.entry.valid ? 'text-emerald-400' : 'text-red-400'}">
+        {runA.entry.status} {runA.entry.valid ? '✓' : '⚠️'}
+      </div>
+    </div>
+  </div>
+
+  {#if !runA.entry.valid && (runA.entry.invalid_reasons?.length ?? 0) > 0}
+    <div class="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px]">
+      <strong>{tr(lang, 'Причины невалида (A):', 'Invalid reasons (A):')}</strong> {runA.entry.invalid_reasons?.join('; ')}
+    </div>
+  {/if}
 
   <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 items-start">
     <!-- Speed vs Distance Chart with Zoom, Pan & Gear Shift Lines -->
@@ -345,12 +578,12 @@
               class="px-2 py-0.5 rounded border cursor-pointer font-semibold {showShiftsA
                 ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
                 : 'bg-zinc-900 border-zinc-800 text-zinc-500'}"
-              title={tr(lang, 'Показать переключения передач игрока A', 'Toggle Gear Shifts for A')}
+              title={tr(lang, 'Показать переключения передач', 'Toggle Gear Shifts')}
             >
-              ⚙ A ({shiftsA.length})
+              ⚙ {isCompare ? 'A ' : ''}({shiftsA.length})
             </button>
           {/if}
-          {#if shiftsB.length > 0}
+          {#if isCompare && shiftsB.length > 0}
             <button
               onclick={() => (showShiftsB = !showShiftsB)}
               class="px-2 py-0.5 rounded border cursor-pointer font-semibold {showShiftsB
@@ -365,7 +598,6 @@
             onclick={() => setZoomAt(zoom / 1.5, viewStart + viewSpan * 0.5)}
             disabled={zoom <= 1.01}
             class="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-200 disabled:opacity-35 cursor-pointer font-bold"
-            title={tr(lang, 'Отдалить', 'Zoom out')}
           >
             −
           </button>
@@ -375,7 +607,6 @@
               panStart = 0;
             }}
             class="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-300 cursor-pointer font-mono"
-            title={tr(lang, 'Сбросить масштаб', 'Reset zoom')}
           >
             {zoom.toFixed(1)}×
           </button>
@@ -383,7 +614,6 @@
             onclick={() => setZoomAt(zoom * 1.5, viewStart + viewSpan * 0.5)}
             disabled={zoom >= 11.9}
             class="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-zinc-200 disabled:opacity-35 cursor-pointer font-bold"
-            title={tr(lang, 'Приблизить (или колёсиком мыши)', 'Zoom in (or scroll wheel)')}
           >
             +
           </button>
@@ -414,7 +644,6 @@
             </clipPath>
           </defs>
 
-          <!-- Horizontal grid lines -->
           {#each [0, 0.25, 0.5, 0.75, 1] as frac}
             <line
               x1={CPAD_L}
@@ -436,7 +665,6 @@
             </text>
           {/each}
 
-          <!-- Distance axis labels (adapts dynamically to zoomed range) -->
           {#each [0, 0.25, 0.5, 0.75, 1] as frac}
             <text
               x={CPAD_L + frac * PLOT_W}
@@ -450,9 +678,7 @@
             </text>
           {/each}
 
-          <!-- Clipped curves & gear shift vertical lines -->
           <g clip-path="url(#compare-chart-clip)">
-            <!-- Gear shift vertical dashed lines for A (amber) -->
             {#if showShiftsA}
               {#each shiftsA as sh}
                 {#if sh.dist >= viewStart && sh.dist <= viewEnd}
@@ -469,8 +695,7 @@
               {/each}
             {/if}
 
-            <!-- Gear shift vertical dashed lines for B (sky) -->
-            {#if showShiftsB}
+            {#if isCompare && showShiftsB}
               {#each shiftsB as sh}
                 {#if sh.dist >= viewStart && sh.dist <= viewEnd}
                   <line
@@ -478,7 +703,7 @@
                     y1={CPAD_T}
                     x2={distToX(sh.dist)}
                     y2={CPAD_T + PLOT_H}
-                    stroke="rgba(56, 189, 248, 0.42)"
+                    stroke="rgba(56, 189, 248, 0.45)"
                     stroke-width="1.2"
                     stroke-dasharray="2 3"
                   />
@@ -489,11 +714,10 @@
             {#if sdA.length >= 2}
               <path d={toChartPath(sdA)} fill="none" stroke="#fbbf24" stroke-width="2.3" />
             {/if}
-            {#if sdB.length >= 2}
+            {#if isCompare && sdB.length >= 2}
               <path d={toChartPath(sdB)} fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="5 3" />
             {/if}
 
-            <!-- Hover crosshair -->
             {#if hoverDist != null && hoverDist >= viewStart && hoverDist <= viewEnd}
               <line
                 x1={distToX(hoverDist)}
@@ -512,7 +736,6 @@
             {/if}
           </g>
 
-          <!-- Gear shift labels outside clip so text is crisp -->
           {#if showShiftsA}
             {#each shiftsA as sh}
               {#if sh.dist >= viewStart && sh.dist <= viewEnd}
@@ -530,7 +753,7 @@
               {/if}
             {/each}
           {/if}
-          {#if showShiftsB}
+          {#if isCompare && showShiftsB}
             {#each shiftsB as sh}
               {#if sh.dist >= viewStart && sh.dist <= viewEnd}
                 <text
@@ -549,14 +772,13 @@
           {/if}
         </svg>
 
-        <!-- Live hover readout / zoom hint -->
         <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 px-1">
           {#if hoverDist != null && (hoverA || hoverB)}
             <div class="flex flex-wrap items-center gap-3">
               <span class="text-zinc-300">{Math.round(hoverDist)}{tr(lang, 'м', 'm')}</span>
               {#if hoverA}
                 <span class="text-amber-300">
-                  A: {hoverA.speed.toFixed(1)} {unit}{hoverA.gear > 0 ? ` · G${hoverA.gear}` : ''}
+                  {isCompare ? 'A: ' : ''}{hoverA.speed.toFixed(1)} {unit}{hoverA.gear > 0 ? ` · G${hoverA.gear}` : ''}
                 </span>
               {/if}
               {#if hoverB}
@@ -580,29 +802,48 @@
       {/if}
     </div>
 
-    <!-- Overlaid Trajectory Map -->
+    <!-- Trajectory Map -->
     <div class="lg:col-span-2 p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-      <div class="text-[10px] text-zinc-400 uppercase mb-1">{tr(lang, 'Наложение траекторий (A · B)', 'Trajectory Overlay (A · B)')}</div>
-      {#if !mapBounds}
+      <div class="text-[10px] text-zinc-400 uppercase mb-1">
+        {isCompare ? tr(lang, 'Наложение траекторий (A · B)', 'Trajectory Overlay (A · B)') : tr(lang, 'Карта скорости и траектории', 'Speed & Trajectory Map')}
+      </div>
+      {#if !isCompare && (runA.entry.trail?.length ?? 0) >= 2}
+        <div class="flex justify-center">
+          <TrailMap
+            trail={runA.entry.trail ?? []}
+            speedUnit={useMph ? 'mph' : 'kph'}
+            width={300}
+            height={210}
+          />
+        </div>
+      {:else if !mapBounds}
         <div class="h-44 flex items-center justify-center text-zinc-500">{tr(lang, 'Нет данных траектории', 'No trajectory data')}</div>
       {:else}
         <svg viewBox="0 0 {MW} {MH}" class="w-full h-auto">
           <path d={toMapPath(runA.entry.trail ?? [])} fill="none" stroke="#fbbf24" stroke-width="3" stroke-linecap="round" stroke-opacity="0.9" />
-          <path d={toMapPath(runB.entry.trail ?? [])} fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="5 3" stroke-opacity="0.9" />
+          {#if runB}
+            <path d={toMapPath(runB.entry.trail ?? [])} fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="5 3" stroke-opacity="0.9" />
+          {/if}
         </svg>
       {/if}
     </div>
   </div>
 
+  <!-- Full Telemetry Metrics Table -->
   {#if metricRows.length > 0}
     <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800 overflow-x-auto">
+      <div class="text-[10px] text-zinc-400 uppercase mb-2 font-bold">
+        {tr(lang, 'Полная статистика и показатели', 'Full Telemetry & Performance Metrics')}
+      </div>
       <table class="w-full text-xs tabular-nums">
         <thead class="text-zinc-500 border-b border-zinc-800">
           <tr class="text-left">
             <th class="py-1.5 pr-3">{tr(lang, 'Показатель', 'Metric')}</th>
-            <th class="pr-3 text-amber-400">A: {runA.entry.name}</th>
-            <th class="pr-3 text-sky-400">B: {runB.entry.name}</th>
-            <th class="text-right">{tr(lang, 'Разница (A vs B)', 'Delta (A vs B)')}</th>
+            <th class="pr-3 text-amber-400">{isCompare ? `A: ${runA.entry.name}` : runA.entry.name}</th>
+            {#if runB}
+              <th class="pr-3 text-sky-400">B: {runB.entry.name}</th>
+              <th class="text-right">{tr(lang, 'Разница (A vs B)', 'Delta (A vs B)')}</th>
+            {/if}
           </tr>
         </thead>
         <tbody>
@@ -610,20 +851,71 @@
             <tr class="border-b border-zinc-800/50 last:border-b-0">
               <td class="py-1.5 pr-3 text-zinc-400">{row.label}</td>
               <td class="pr-3 font-mono font-bold text-zinc-100">{row.a}</td>
-              <td class="pr-3 font-mono font-bold text-zinc-100">{row.b}</td>
-              <td
-                class="text-right font-mono font-bold {row.aFaster == null
-                  ? 'text-zinc-500'
-                  : row.aFaster
-                    ? 'text-emerald-400'
-                    : 'text-red-400'}"
-              >
-                {row.delta}
-              </td>
+              {#if runB}
+                <td class="pr-3 font-mono font-bold text-zinc-100">{row.b}</td>
+                <td
+                  class="text-right font-mono font-bold {row.aFaster == null
+                    ? 'text-zinc-500'
+                    : row.aFaster
+                      ? 'text-emerald-400'
+                      : 'text-red-400'}"
+                >
+                  {row.delta}
+                </td>
+              {/if}
             </tr>
           {/each}
         </tbody>
       </table>
+    </div>
+  {/if}
+
+  <!-- Per-Gear Breakdown -->
+  {#if gearStatsA.length > 0 || (isCompare && gearStatsB.length > 0)}
+    <div class="grid grid-cols-1 {isCompare && gearStatsB.length > 0 ? 'md:grid-cols-2' : ''} gap-3">
+      {#if gearStatsA.length > 0}
+        <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+          <div class="text-[10px] font-bold uppercase text-amber-400">
+            ⚙️ {tr(lang, 'Использование передач', 'Gear Usage Breakdown')} {isCompare ? `(A: ${runA.entry.name})` : ''}
+          </div>
+          <div class="space-y-1.5 tabular-nums">
+            {#each gearStatsA as g}
+              <div class="space-y-0.5">
+                <div class="flex items-center justify-between text-[11px] font-mono">
+                  <span class="font-bold text-amber-300">G{g.gear}</span>
+                  <span class="text-zinc-400">{g.minSpeed.toFixed(0)} → <strong class="text-zinc-100">{g.maxSpeed.toFixed(0)}</strong> {unit}</span>
+                  <span class="text-zinc-300">{Math.round(g.distM)}{tr(lang, 'м', 'm')} ({g.pct.toFixed(0)}%)</span>
+                </div>
+                <div class="h-1.5 w-full bg-zinc-900 rounded-full overflow-hidden">
+                  <div class="h-full bg-amber-400/80" style="width: {g.pct.toFixed(1)}%"></div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      {#if isCompare && runB && gearStatsB.length > 0}
+        <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+          <div class="text-[10px] font-bold uppercase text-sky-400">
+            ⚙️ {tr(lang, 'Использование передач', 'Gear Usage Breakdown')} (B: {runB.entry.name})
+          </div>
+          <div class="space-y-1.5 tabular-nums">
+            {#each gearStatsB as g}
+              <div class="space-y-0.5">
+                <div class="flex items-center justify-between text-[11px] font-mono">
+                  <span class="font-bold text-sky-300">G{g.gear}</span>
+                  <span class="text-zinc-400">{g.minSpeed.toFixed(0)} → <strong class="text-zinc-100">{g.maxSpeed.toFixed(0)}</strong> {unit}</span>
+                  <span class="text-zinc-300">{Math.round(g.distM)}{tr(lang, 'м', 'm')} ({g.pct.toFixed(0)}%)</span>
+                </div>
+                <div class="h-1.5 w-full bg-zinc-900 rounded-full overflow-hidden">
+                  <div class="h-full bg-sky-400/80" style="width: {g.pct.toFixed(1)}%"></div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
     </div>
   {/if}
 </div>

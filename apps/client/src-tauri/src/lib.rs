@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use draggy_core::{
-    ClientMsg, DriverRole, GameId, GameKind, Gate2D, GateKind, RaceMode, Regulations, StartType,
-    StartZone, TrackConfig, TrackRecorder,
+    ClientMsg, DriverRole, DriverStatus, FalseStartPolicy, GameId, GameKind, Gate2D, GateKind,
+    RaceMode, Regulations, StartType, StartZone, TrackConfig, TrackRecorder,
 };
 use draggy_server::db::{Database, RaceHistoryRecord};
 use draggy_server::{ServerConfig, start_server};
@@ -55,7 +55,7 @@ pub(crate) fn persist_widgets_layout_pub(layout: &HudWidgetLayout) {
     persist_widgets_layout(layout);
 }
 
-fn default_layout_for_primary_monitor() -> HudWidgetLayout {
+pub(crate) fn default_layout_for_primary_monitor() -> HudWidgetLayout {
     let mut layout = HudWidgetLayout::default();
     #[cfg(windows)]
     let (w, h) = unsafe {
@@ -360,6 +360,8 @@ fn save_settings(
     rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
     rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
     rt.hud.hud_blur = settings.hud_blur;
+    rt.hud.hud_compact = settings.hud_compact;
+    rt.hud.minimap_rotate = settings.minimap_rotate;
     rt.hud.auto_hide_hud = settings.auto_hide_hud;
     rt.hud.sound_enabled = settings.sound_enabled;
     rt.hud.sound_volume = settings.sound_volume.clamp(0.0, 1.0);
@@ -717,8 +719,14 @@ fn disconnect_room(state: State<'_, AppStateWrapper>) {
     rt.hud.host_id = None;
     rt.hud.my_driver_id = None;
     rt.hud.is_host = false;
+    rt.hud.is_judge = false;
+    rt.hud.my_selected_for_race = true;
+    rt.hud.my_penalty_ms = 0;
+    rt.hud.my_status = "lobby".into();
+    rt.hud.announcement_text = None;
     rt.hud.standings.clear();
     rt.hud.drivers.clear();
+    rt.set_engine_mp_locked(false);
     rt.log("INFO", "Отключено от комнаты");
     rt.push_hud();
 }
@@ -731,8 +739,11 @@ fn set_ready(state: State<'_, AppStateWrapper>, ready: bool) {
 
 #[tauri::command]
 fn delete_saved_track(state: State<'_, AppStateWrapper>, track_id: String) -> Result<(), String> {
+    let safe_id = paths::safe_track_filename(&track_id);
     let candidates = [
+        paths::tracks_dir().join(format!("{}.json", safe_id)),
         paths::tracks_dir().join(format!("{}.json", track_id)),
+        PathBuf::from(format!("tracks/{}.json", safe_id)),
         PathBuf::from(format!("tracks/{}.json", track_id)),
         PathBuf::from(format!("../../../tracks/{}.json", track_id)),
     ];
@@ -766,7 +777,8 @@ fn save_edited_track(
     }
     track.validate()?;
     let json = serde_json::to_string_pretty(&track).map_err(|e| e.to_string())?;
-    let file_path = paths::tracks_dir().join(format!("{}.json", track.id));
+    let safe_id = paths::safe_track_filename(&track.id);
+    let file_path = paths::tracks_dir().join(format!("{}.json", safe_id));
     std::fs::write(&file_path, json).map_err(|e| format!("Ошибка записи трассы: {}", e))?;
 
     let mut rt = state.0.lock().unwrap();
@@ -779,9 +791,11 @@ fn save_edited_track(
         ),
     );
     rt.set_track(track.clone());
-    rt.send_ws(ClientMsg::HostSetTrack {
-        track: track.clone(),
-    });
+    if rt.hud.is_host {
+        rt.send_ws(ClientMsg::HostSetTrack {
+            track: track.clone(),
+        });
+    }
     rt.push_hud();
     Ok(track)
 }
@@ -791,21 +805,56 @@ fn import_track_json(
     state: State<'_, AppStateWrapper>,
     json: String,
 ) -> Result<TrackConfig, String> {
-    let mut track: TrackConfig =
-        serde_json::from_str(&json).map_err(|e| format!("Некорректный JSON трассы: {}", e))?;
+    use base64::Engine as _;
+    let trimmed = json.trim();
+    if trimmed.is_empty() {
+        return Err("Вставьте код DRAGGY1:... или содержимое JSON-файла трассы".into());
+    }
+    let decoded_json = if let Some(rest) = trimmed.strip_prefix("DRAGGY1:") {
+        let compact: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(compact.as_bytes())
+            .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(compact.as_bytes()))
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(compact.as_bytes()))
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(compact.as_bytes()))
+            .map_err(|e| format!("Некорректный код трассы DRAGGY1: {}", e))?;
+        String::from_utf8(bytes)
+            .map_err(|e| format!("Некорректная кодировка UTF-8 в коде трассы: {}", e))?
+    } else {
+        trimmed.to_string()
+    };
+
+    let mut track: TrackConfig = serde_json::from_str(&decoded_json)
+        .map_err(|e| format!("Некорректный JSON трассы: {}", e))?;
+    if track.id.trim().is_empty() || track.id.starts_with("ats-demo-") {
+        let slug: String = track
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect();
+        track.id = format!("imported-{}", slug.trim_matches('-'));
+    }
     for (i, gate) in track.gates.iter_mut().enumerate() {
         gate.index = i as u16;
     }
     track.validate()?;
     let pretty = serde_json::to_string_pretty(&track).map_err(|e| e.to_string())?;
-    std::fs::write(paths::tracks_dir().join(format!("{}.json", track.id)), pretty)
-        .map_err(|e| e.to_string())?;
+    let safe_id = paths::safe_track_filename(&track.id);
+    let file_path = paths::tracks_dir().join(format!("{}.json", safe_id));
+    std::fs::write(&file_path, pretty)
+        .map_err(|e| format!("Не удалось сохранить файл трассы ({}): {}", file_path.display(), e))?;
     let mut rt = state.0.lock().unwrap();
-    rt.log("INFO", format!("Импортирована трасса «{}»", track.name));
+    rt.log(
+        "INFO",
+        format!("Импортирована трасса «{}» -> {}", track.name, file_path.display()),
+    );
     rt.set_track(track.clone());
-    rt.send_ws(ClientMsg::HostSetTrack {
-        track: track.clone(),
-    });
+    if rt.hud.is_host {
+        rt.send_ws(ClientMsg::HostSetTrack {
+            track: track.clone(),
+        });
+    }
     rt.push_hud();
     Ok(track)
 }
@@ -1085,8 +1134,8 @@ fn do_reset_race(runtime: &Arc<Mutex<ClientRuntime>>) -> Result<(), String> {
         return Ok(());
     }
     if rt.ws_out_tx.is_some() {
-        if !rt.hud.is_host && !rt.hud.is_judge {
-            return Err("Только админ или судья комнаты может сбросить заезд для всех".into());
+        if !rt.hud.is_judge {
+            return Err("Только судья комнаты может сбросить заезд для всех".into());
         }
         rt.log("INFO", "Отправлен общий сброс заезда всем участникам комнаты");
         rt.send_ws(ClientMsg::HostResetRace);
@@ -1184,15 +1233,15 @@ fn do_start_countdown(runtime: &Arc<Mutex<ClientRuntime>>, delay_ms: u32) -> Res
         return Ok(());
     }
     if rt.ws_out_tx.is_some() {
-        if !rt.hud.is_host && !rt.hud.is_judge {
-            return Err("Только админ или судья комнаты может запускать светофор".into());
+        if !rt.hud.is_judge {
+            return Err("Только судья комнаты может запускать светофор".into());
         }
-        rt.log("INFO", format!("Админ запустил светофор для всех ({} мс)", delay_ms));
+        rt.log("INFO", format!("Судья запустил светофор для всех ({} мс)", delay_ms));
         rt.send_ws(ClientMsg::HostStartCountdown { delay_ms });
     } else {
         rt.log("INFO", format!("Соло светофор ({} мс)", delay_ms));
         let step = delay_ms / 5;
-        rt.arm_countdown(delay_ms, [step, step * 2, step * 3, step * 4, delay_ms]);
+        rt.arm_countdown(delay_ms, [0, step, step * 2, step * 3, step * 4]);
         rt.push_hud();
     }
     Ok(())
@@ -1201,6 +1250,125 @@ fn do_start_countdown(runtime: &Arc<Mutex<ClientRuntime>>, delay_ms: u32) -> Res
 #[tauri::command]
 fn host_start_countdown(state: State<'_, AppStateWrapper>, delay_ms: u32) -> Result<(), String> {
     do_start_countdown(&state.0, delay_ms)
+}
+
+#[tauri::command]
+fn judge_start_rolling(state: State<'_, AppStateWrapper>) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_judge {
+        return Err("Только судья комнаты может открыть старт с хода".into());
+    }
+    rt.log("INFO", "Судья открыл старт с хода");
+    rt.send_ws(ClientMsg::JudgeStartRolling);
+    Ok(())
+}
+
+#[tauri::command]
+fn judge_finish_race(state: State<'_, AppStateWrapper>) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_judge {
+        return Err("Только судья комнаты может завершить заезд".into());
+    }
+    rt.log("INFO", "Судья принудительно завершил заезд");
+    rt.send_ws(ClientMsg::JudgeFinishRace);
+    Ok(())
+}
+
+#[tauri::command]
+fn judge_set_driver_status(
+    state: State<'_, AppStateWrapper>,
+    target_driver_id: String,
+    status: String,
+) -> Result<(), String> {
+    let parsed = match status.trim().to_ascii_lowercase().as_str() {
+        "dsq" => DriverStatus::Dsq,
+        "dnf" => DriverStatus::Dnf,
+        "running" => DriverStatus::Running,
+        "finished" => DriverStatus::Finished,
+        "ready" => DriverStatus::Ready,
+        _ => DriverStatus::Lobby,
+    };
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_judge {
+        return Err("Только судья комнаты может менять статус участника".into());
+    }
+    rt.log("INFO", format!("Судья выставил статус {:?} участнику {}", parsed, target_driver_id));
+    rt.send_ws(ClientMsg::JudgeSetDriverStatus {
+        target_driver_id,
+        status: parsed,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn judge_add_penalty(
+    state: State<'_, AppStateWrapper>,
+    target_driver_id: String,
+    penalty_ms: u64,
+) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_judge {
+        return Err("Только судья комнаты может назначать штрафы".into());
+    }
+    rt.log("INFO", format!("Судья назначил штраф {} мс участнику {}", penalty_ms, target_driver_id));
+    rt.send_ws(ClientMsg::JudgeAddPenalty {
+        target_driver_id,
+        penalty_ms,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn judge_set_selected_drivers(
+    state: State<'_, AppStateWrapper>,
+    driver_ids: Vec<String>,
+) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_judge {
+        return Err("Только судья комнаты может выбирать участников заезда".into());
+    }
+    rt.log("INFO", format!("Судья обновил список участников заезда ({} выбрано)", driver_ids.len()));
+    rt.send_ws(ClientMsg::JudgeSetSelectedDrivers { driver_ids });
+    Ok(())
+}
+
+#[tauri::command]
+fn judge_set_room_race_config(
+    state: State<'_, AppStateWrapper>,
+    false_start_policy: FalseStartPolicy,
+    dnf_timeout_sec: u16,
+) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_judge {
+        return Err("Только судья комнаты может менять регламент старта".into());
+    }
+    rt.log(
+        "INFO",
+        format!(
+            "Судья обновил регламент: фальстарт={:?}, авто-DNF={}с",
+            false_start_policy, dnf_timeout_sec
+        ),
+    );
+    rt.send_ws(ClientMsg::JudgeSetRoomRaceConfig {
+        false_start_policy,
+        dnf_timeout_sec,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn judge_announce(
+    state: State<'_, AppStateWrapper>,
+    text: String,
+    kind: String,
+) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_none() || !rt.hud.is_judge {
+        return Err("Только судья комнаты может отправлять объявления".into());
+    }
+    rt.log("INFO", format!("Объявление судьи: {}", text));
+    rt.send_ws(ClientMsg::JudgeAnnounce { text, kind });
+    Ok(())
 }
 
 fn do_toggle_overlay_visible(app: &AppHandle, runtime: &Arc<Mutex<ClientRuntime>>) -> bool {
@@ -1412,7 +1580,8 @@ fn recorder_finish(state: State<'_, AppStateWrapper>) -> Result<TrackConfig, Str
     );
     // Save track JSON to `Documents\DRAGGY\tracks\<id>.json` automatically
     if let Ok(json) = serde_json::to_string_pretty(&track) {
-        let file_path = paths::tracks_dir().join(format!("{}.json", track.id));
+        let safe_id = paths::safe_track_filename(&track.id);
+        let file_path = paths::tracks_dir().join(format!("{}.json", safe_id));
         let _ = std::fs::write(&file_path, json);
         rt.log("INFO", format!("Файл трассы сохранён: {}", file_path.display()));
     }
@@ -1518,6 +1687,8 @@ pub fn run() {
         rt.hud.hud_scale = settings.hud_scale.clamp(0.7, 1.5);
         rt.hud.hud_opacity = settings.hud_opacity.clamp(0.35, 1.0);
         rt.hud.hud_blur = settings.hud_blur;
+        rt.hud.hud_compact = settings.hud_compact;
+        rt.hud.minimap_rotate = settings.minimap_rotate;
         rt.hud.auto_hide_hud = settings.auto_hide_hud;
         rt.hud.sound_enabled = settings.sound_enabled;
         rt.hud.sound_volume = settings.sound_volume.clamp(0.0, 1.0);
@@ -1696,6 +1867,13 @@ pub fn run() {
             load_saved_track,
             set_track_laps,
             host_start_countdown,
+            judge_start_rolling,
+            judge_finish_race,
+            judge_set_driver_status,
+            judge_add_penalty,
+            judge_set_selected_drivers,
+            judge_set_room_race_config,
+            judge_announce,
             toggle_overlay_visible,
             toggle_overlay_edit_mode,
             recorder_start,

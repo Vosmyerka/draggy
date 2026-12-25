@@ -20,18 +20,23 @@
   import TrailMap from '../../lib/TrailMap.svelte';
   import ObsEditor from '../../lib/ObsEditor.svelte';
   import CompareRuns, { type CompareRunItem } from '../../lib/CompareRuns.svelte';
+  import JudgeAdminPanel from '../../lib/JudgeAdminPanel.svelte';
+  import TrackPreviewSvg from '../../lib/TrackPreviewSvg.svelte';
+  import HudPreview from '../../lib/HudPreview.svelte';
   import { exportDragyResultCardPng } from '../../lib/exportCard';
   import {
+    playAlertRed,
     playFalseStart,
     playFinish,
     playGateSplit,
     playLightGreen,
     playLightRed,
+    playNotify,
     playPersonalBest,
     setSoundVolume,
   } from '../../lib/sound';
 
-  type Section = 'setup' | 'mode' | 'track' | 'race' | 'history' | 'hud' | 'settings' | 'logs';
+  type Section = 'setup' | 'mode' | 'track' | 'race' | 'judge' | 'history' | 'hud' | 'settings' | 'logs';
   type SessionMode = 'solo' | 'multiplayer';
   type MpRole = 'p2p' | 'join' | 'host';
   type TrackSubTab = 'quick_drag' | 'free_dragy' | 'saved' | 'record';
@@ -48,7 +53,83 @@
   let historyTab = $state<HistorySubTab>('all');
   let expandedHistoryKey = $state<string | null>(null);
   let compareSelection = $state<CompareRunItem[]>([]);
+  let inspectedRun = $state<CompareRunItem | null>(null);
+  let importFeedback = $state<{ ok: boolean; text: string } | null>(null);
   let freeDragyDistanceM = $state<number>(402.336);
+
+  // UX/UI enhancements state
+  let sidebarCollapsed = $state(false);
+  let trackSearch = $state('');
+  let trackFilter = $state<'all' | 'drag' | 'circuit' | 'ATS' | 'ETS2'>('all');
+  let confirmDeleteTrackId = $state<string | null>(null);
+  let confirmClearInvalid = $state(false);
+  let historySearch = $state('');
+  let historySort = $state<'date' | 'time' | 'speed'>('date');
+  interface RecentRoomEntry {
+    serverUrl: string;
+    roomCode: string;
+    label: string;
+  }
+  let recentRooms = $state<RecentRoomEntry[]>(
+    (() => {
+      try {
+        return JSON.parse(localStorage.getItem('draggy_recent_rooms') ?? '[]');
+      } catch {
+        return [];
+      }
+    })(),
+  );
+  interface ToastItem {
+    id: number;
+    kind: 'ok' | 'err';
+    text: string;
+  }
+  let toasts = $state<ToastItem[]>([]);
+  let toastSeq = 0;
+  let lastToastedStatus = '';
+  let lastToastedError: string | null = null;
+
+  function pushToast(kind: 'ok' | 'err', text: string) {
+    const id = ++toastSeq;
+    toasts = [...toasts.slice(-3), { id, kind, text }];
+    setTimeout(() => {
+      toasts = toasts.filter((t) => t.id !== id);
+    }, kind === 'err' ? 6000 : 3500);
+  }
+
+  function recordRecentRoom(url: string, code: string) {
+    if (!url.trim() || !code.trim()) return;
+    const entry: RecentRoomEntry = {
+      serverUrl: url.trim(),
+      roomCode: code.trim().toUpperCase(),
+      label: `${code.trim().toUpperCase()} · ${url.replace(/^wss?:\/\//, '').replace(/\/ws$/, '')}`,
+    };
+    recentRooms = [
+      entry,
+      ...recentRooms.filter((r) => !(r.serverUrl === entry.serverUrl && r.roomCode === entry.roomCode)),
+    ].slice(0, 5);
+    try {
+      localStorage.setItem('draggy_recent_rooms', JSON.stringify(recentRooms));
+    } catch {
+      // ignore
+    }
+  }
+
+  $effect(() => {
+    if (statusMsg && statusMsg !== lastToastedStatus) {
+      lastToastedStatus = statusMsg;
+      pushToast('ok', statusMsg);
+    }
+  });
+
+  $effect(() => {
+    if (errorMsg && errorMsg !== lastToastedError) {
+      lastToastedError = errorMsg;
+      pushToast('err', errorMsg);
+    } else if (!errorMsg) {
+      lastToastedError = null;
+    }
+  });
 
   let hud = $state<HudSnapshot | null>(null);
   let spd = $derived(formatSpeed(hud?.speed_kph, hud?.game, hud?.speed_unit));
@@ -57,6 +138,33 @@
   let logs = $state<string[]>([]);
   let savedTracks = $state<TrackConfig[]>([]);
   let userTracks = $derived(savedTracks.filter((t) => !t.id.startsWith('ats-demo-')));
+  let filteredUserTracks = $derived(
+    userTracks.filter((t) => {
+      if (trackFilter === 'drag' && t.mode !== 'drag') return false;
+      if (trackFilter === 'circuit' && t.mode !== 'circuit') return false;
+      if (trackFilter === 'ATS' && t.game !== 'ATS') return false;
+      if (trackFilter === 'ETS2' && t.game !== 'ETS2') return false;
+      if (trackSearch.trim()) {
+        const q = trackSearch.trim().toLowerCase();
+        return t.name.toLowerCase().includes(q) || t.id.toLowerCase().includes(q);
+      }
+      return true;
+    }),
+  );
+
+  let lastRecorderGateDistM = $derived.by(() => {
+    if (!hud?.recorder_active || !hud.connected_telemetry || hud.map_gates.length === 0) return null;
+    const g = hud.map_gates[hud.map_gates.length - 1];
+    const gx = (g.a.x + g.b.x) * 0.5;
+    const gz = (g.a.z + g.b.z) * 0.5;
+    return Math.round(Math.hypot(hud.pos_x - gx, hud.pos_z - gz));
+  });
+
+  let myDriverInfo = $derived(
+    hud?.my_driver_id
+      ? (hud.drivers ?? []).find((d) => d.driver_id === hud?.my_driver_id) ?? null
+      : null,
+  );
 
   // Step 1: Plugin & mock
   let installs = $state<GameInstallStatus[]>([]);
@@ -84,6 +192,8 @@
   let hudOpacity = $state(0.9);
   let hudSoftwareRender = $state(true);
   let hudBlur = $state(false);
+  let hudCompact = $state(false);
+  let minimapRotate = $state(false);
   let autoHideHud = $state(false);
   let soundEnabled = $state(true);
   let soundVolume = $state(0.7);
@@ -121,8 +231,14 @@
       ),
     ).sort(),
   );
-  let filteredRaceHistory = $derived(
-    raceHistory.filter((rec) => {
+  let nonEmptyRaceHistory = $derived(
+    raceHistory.filter((rec) =>
+      rec.results.some((e) => e.total_ms != null || e.best_lap_ms != null || e.drag_metrics != null),
+    ),
+  );
+  let filteredRaceHistory = $derived.by(() => {
+    const q = historySearch.trim().toLowerCase();
+    const list = nonEmptyRaceHistory.filter((rec) => {
       if (historyTrackFilter && (rec.track_name || rec.track_id) !== historyTrackFilter) {
         return false;
       }
@@ -132,9 +248,61 @@
       ) {
         return false;
       }
+      if (q) {
+        const matchTrack = (rec.track_name || '').toLowerCase().includes(q);
+        const matchDriver = rec.results.some(
+          (e) =>
+            e.name.toLowerCase().includes(q) ||
+            (e.vehicle_name ?? '').toLowerCase().includes(q),
+        );
+        if (!matchTrack && !matchDriver) return false;
+      }
       return true;
-    }),
-  );
+    });
+
+    if (historySort === 'time') {
+      return [...list].sort((a, b) => {
+        const ta = Math.min(...a.results.map((r) => r.total_ms ?? r.best_lap_ms ?? Infinity));
+        const tb = Math.min(...b.results.map((r) => r.total_ms ?? r.best_lap_ms ?? Infinity));
+        return ta - tb;
+      });
+    }
+    if (historySort === 'speed') {
+      const peakOf = (rec: RaceHistoryRecord) =>
+        Math.max(
+          0,
+          ...rec.results.map((r) =>
+            r.drag_metrics?.max_speed_kph ??
+            Math.max(0, ...(r.trail ?? []).map((p) => p.speed_kph)),
+          ),
+        );
+      return [...list].sort((a, b) => peakOf(b) - peakOf(a));
+    }
+    return list;
+  });
+
+  function compareRunWithPb(item: CompareRunItem) {
+    let best: CompareRunItem | null = null;
+    let bestMs = Infinity;
+    for (const rec of nonEmptyRaceHistory) {
+      if (rec.track_name !== item.trackName) continue;
+      rec.results.forEach((r, idx) => {
+        const id = `${rec.id}-${idx}`;
+        const ms = r.total_ms ?? r.best_lap_ms ?? null;
+        if (id !== item.id && r.valid && ms != null && ms < bestMs) {
+          bestMs = ms;
+          best = { id, trackName: rec.track_name, finishedAt: rec.finished_at, entry: r };
+        }
+      });
+    }
+    if (!best) {
+      statusMsg = tr(lang, 'На этой трассе нет другого валидного заезда для сравнения с PB', 'No other valid run on this track to compare with PB');
+      return;
+    }
+    inspectedRun = null;
+    compareSelection = [item, best];
+    historyTab = 'compare';
+  }
 
   // Per-track TOP-10 Leaderboard computed from filtered race history
   let trackLeaderboards = $derived.by(() => {
@@ -211,7 +379,9 @@
   let step1Ready = $derived(Boolean(hud?.connected_telemetry));
   let step2Ready = $derived(sessionMode === 'solo' || connectedRoom);
   let step3Ready = $derived(Boolean(hud?.track_name));
-  let canControlRace = $derived(!connectedRoom || Boolean(hud?.is_host || hud?.is_judge));
+  let canControlRace = $derived(!connectedRoom || Boolean(hud?.is_judge));
+  let canOpenJudgeAdminMenu = $derived(connectedRoom && Boolean(hud?.is_host || hud?.is_judge));
+  let anyFalseStart = $derived((hud?.drivers ?? []).some((d) => d.false_start));
 
   async function refreshLogs() {
     try {
@@ -242,6 +412,7 @@
 
   let prevLights = 0;
   let prevSoundSeq = 0;
+  let prevServerErrorSeq = 0;
 
   onMount(async () => {
     const channel = new Channel<HudSnapshot>();
@@ -264,6 +435,8 @@
             else if (snap.sound_event_kind === 'gate') playGateSplit();
             else if (snap.sound_event_kind === 'finish') playFinish();
             else if (snap.sound_event_kind === 'false_start') playFalseStart();
+            else if (snap.sound_event_kind === 'notify') playNotify();
+            else if (snap.sound_event_kind === 'alert_red') playAlertRed();
           }
         } else {
           prevLights = snap.lights_active;
@@ -275,6 +448,12 @@
         if (snap.kicked_message && connectedRoom) {
           connectedRoom = false;
           errorMsg = snap.kicked_message;
+        }
+        if ((snap.server_error_seq ?? 0) > prevServerErrorSeq) {
+          prevServerErrorSeq = snap.server_error_seq ?? 0;
+          if (snap.server_error_msg) {
+            errorMsg = snap.server_error_msg;
+          }
         }
       }
     };
@@ -292,6 +471,8 @@
       hudOpacity = saved.hud_opacity ?? 0.9;
       hudSoftwareRender = saved.hud_software_render ?? true;
       hudBlur = saved.hud_blur ?? false;
+      hudCompact = saved.hud_compact ?? false;
+      minimapRotate = saved.minimap_rotate ?? false;
       autoHideHud = saved.auto_hide_hud ?? false;
       soundEnabled = saved.sound_enabled ?? true;
       soundVolume = saved.sound_volume ?? 0.7;
@@ -414,6 +595,8 @@
           language,
           hud_software_render: hudSoftwareRender,
           hud_blur: hudBlur,
+          hud_compact: hudCompact,
+          minimap_rotate: minimapRotate,
         },
       });
       statusMsg = tr(lang, 'Настройки сохранены', 'Settings saved');
@@ -494,13 +677,82 @@
     return trimmed;
   }
 
+  async function copyTextSafe(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+  }
+
   async function copyTrackShareCode(track: TrackConfig) {
     try {
       const code = encodeShareCode(track);
-      await navigator.clipboard.writeText(code);
-      statusMsg = tr(lang, `Код трассы «${track.name}» скопирован (вставьте другу в «Импорт»!)`, `Track share code for "${track.name}" copied!`);
+      const ok = await copyTextSafe(code);
+      if (ok) {
+        statusMsg = tr(lang, `Код трассы «${track.name}» скопирован (вставьте другу в «Импорт»!)`, `Track share code for "${track.name}" copied!`);
+      } else {
+        errorMsg = tr(lang, 'Не удалось скопировать в буфер обмена — используйте экспорт в .json файл', 'Clipboard copy failed — use .json file export');
+      }
     } catch (e) {
       errorMsg = String(e);
+    }
+  }
+
+  function exportTrackToFile(track: TrackConfig) {
+    try {
+      const json = JSON.stringify(track, null, 2);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const safeName = (track.id || track.name || 'track').replace(/[<>:"/\\|?*]+/g, '_');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeName}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      statusMsg = tr(lang, `Файл трассы «${safeName}.json» сохранён`, `Exported "${safeName}.json"`);
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+
+  async function importTrackFromFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    errorMsg = null;
+    importFeedback = null;
+    try {
+      const text = await file.text();
+      const imported = await invoke<TrackConfig>('import_track_json', { json: text });
+      savedTracks = await invoke<TrackConfig[]>('list_saved_tracks');
+      importFeedback = {
+        ok: true,
+        text: tr(lang, `Импортирована трасса «${imported.name}» из файла`, `Imported track "${imported.name}" from file`),
+      };
+      statusMsg = importFeedback.text;
+    } catch (err) {
+      const msg = String(err);
+      errorMsg = msg;
+      importFeedback = { ok: false, text: msg };
+    } finally {
+      input.value = '';
     }
   }
 
@@ -528,15 +780,28 @@
 
   async function importTrackFromJson() {
     errorMsg = null;
+    importFeedback = null;
+    const raw = importJsonText.trim();
+    if (!raw) {
+      importFeedback = {
+        ok: false,
+        text: tr(lang, 'Поле пустое — вставьте код DRAGGY1:... или JSON трассы', 'Input is empty — paste a DRAGGY1:... code or track JSON'),
+      };
+      return;
+    }
     try {
-      const json = decodeShareCodeOrJson(importJsonText);
-      const imported = await invoke<TrackConfig>('import_track_json', { json });
+      const imported = await invoke<TrackConfig>('import_track_json', { json: raw });
       savedTracks = await invoke<TrackConfig[]>('list_saved_tracks');
       importJsonText = '';
-      showImportJson = false;
-      statusMsg = tr(lang, `Импортирована трасса «${imported.name}»`, `Imported track "${imported.name}"`);
+      importFeedback = {
+        ok: true,
+        text: tr(lang, `Импортирована трасса «${imported.name}» (${imported.gates.length} ворот)`, `Imported track "${imported.name}" (${imported.gates.length} gates)`),
+      };
+      statusMsg = importFeedback.text;
     } catch (e) {
-      errorMsg = String(e);
+      const msg = String(e);
+      errorMsg = msg;
+      importFeedback = { ok: false, text: msg };
     }
   }
 
@@ -618,6 +883,7 @@
         role: joinRole,
       });
       connectedRoom = true;
+      recordRecentRoom(serverUrl, roomCode);
       sessionMode = 'multiplayer';
       statusMsg = tr(lang, `Комната ${roomCode.toUpperCase()} создана!`, `Room ${roomCode.toUpperCase()} created!`);
     } catch (e) {
@@ -638,6 +904,7 @@
         role: joinRole,
       });
       connectedRoom = true;
+      recordRecentRoom(serverUrl, roomCode);
       sessionMode = 'multiplayer';
       statusMsg = tr(lang, `Подключено к комнате ${roomCode.toUpperCase()}`, `Connected to room ${roomCode.toUpperCase()}`);
     } catch (e) {
@@ -1015,26 +1282,40 @@
 <svelte:window onkeydown={handleHotkeyKeydown} />
 
 <div class="h-screen flex bg-zinc-950 text-zinc-100 overflow-hidden">
-  <!-- Left Sidebar Navigation -->
-  <aside class="w-60 shrink-0 border-r border-zinc-800/90 bg-zinc-900/50 flex flex-col justify-between">
+  <!-- Left Sidebar Navigation (Collapsible!) -->
+  <aside class="{sidebarCollapsed ? 'w-16' : 'w-60'} shrink-0 border-r border-zinc-800/90 bg-zinc-900/50 flex flex-col justify-between transition-all duration-150">
     <div>
-      <!-- Brand -->
-      <div class="px-4 py-4 border-b border-zinc-800/80 flex items-center gap-3">
-        <div class="w-9 h-9 rounded-xl bg-amber-500 text-zinc-950 font-black text-lg flex items-center justify-center shadow-lg shadow-amber-500/20">
-          D
+      <!-- Brand + Collapse Toggle -->
+      <div class="px-3 py-3.5 border-b border-zinc-800/80 flex items-center {sidebarCollapsed ? 'justify-center flex-col gap-2' : 'justify-between gap-2'}">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 shrink-0 rounded-xl bg-amber-500 text-zinc-950 font-black text-lg flex items-center justify-center shadow-lg shadow-amber-500/20">
+            D
+          </div>
+          {#if !sidebarCollapsed}
+            <div class="min-w-0">
+              <h1 class="text-base font-black tracking-wider leading-none">DRAGGY</h1>
+              <p class="text-[11px] text-zinc-400 mt-0.5 truncate">ATS / ETS2 Telemetry</p>
+            </div>
+          {/if}
         </div>
-        <div>
-          <h1 class="text-base font-black tracking-wider leading-none">DRAGGY</h1>
-          <p class="text-[11px] text-zinc-400 mt-0.5">ATS / ETS2 Telemetry</p>
-        </div>
+        <button
+          onclick={() => (sidebarCollapsed = !sidebarCollapsed)}
+          class="p-1.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-100 text-[11px] cursor-pointer"
+          title={sidebarCollapsed ? tr(lang, 'Развернуть меню', 'Expand sidebar') : tr(lang, 'Свернуть меню', 'Collapse sidebar')}
+        >
+          {sidebarCollapsed ? '»' : '«'}
+        </button>
       </div>
 
       <!-- Clean Primary Navigation -->
-      <div class="p-3 space-y-1">
+      <div class="p-2.5 space-y-1">
         {#each [
           ['race', '🏁', tr(lang, 'Заезд и приборы', 'Race & Telemetry')],
           ['track', '🗺️', tr(lang, 'Трассы и Dragy', 'Tracks & Dragy')],
           ['mode', '👥', tr(lang, 'Соло / Комната', 'Solo / Room')],
+          ...(canOpenJudgeAdminMenu
+            ? [['judge', '⚖️', tr(lang, 'Судейская / Админ', 'Judge & Admin')]]
+            : []),
           ['history', '🏆', tr(lang, 'История и рекорды', 'History & Records')],
           ['hud', '🎛️', tr(lang, 'HUD и OBS', 'HUD & OBS')],
           ['settings', '⚙️', tr(lang, 'Настройки', 'Settings')],
@@ -1045,21 +1326,32 @@
               if (id === 'history') refreshHistory();
               if (id === 'settings' && settingsTab === 'logs') refreshLogs();
             }}
-            class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer {section === id ||
+            title={sidebarCollapsed ? label : undefined}
+            class="w-full flex items-center {sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'} py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer relative {section === id ||
             (id === 'settings' && (section === 'setup' || section === 'logs'))
               ? 'bg-amber-500 text-zinc-950 shadow-md shadow-amber-500/15'
               : 'text-zinc-300 hover:bg-zinc-800/70'}"
           >
             <span class="flex items-center gap-2.5">
               <span class="text-sm">{icon}</span>
-              <span>{label}</span>
+              {#if !sidebarCollapsed}
+                <span>{label}</span>
+              {/if}
             </span>
-            {#if id === 'settings' && !step1Ready}
-              <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title={tr(lang, 'Плагин SCS не установлен', 'SCS plugin not installed')}></span>
-            {:else if id === 'mode' && connectedRoom}
-              <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold {section === 'mode' ? 'bg-zinc-950/20 text-zinc-950' : 'bg-emerald-500/20 text-emerald-300'}">
-                {hud?.drivers.length ?? 1}
-              </span>
+            {#if !sidebarCollapsed}
+              {#if id === 'settings' && !step1Ready}
+                <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title={tr(lang, 'Плагин SCS не установлен', 'SCS plugin not installed')}></span>
+              {:else if id === 'judge' && anyFalseStart}
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white animate-pulse">
+                  FS!
+                </span>
+              {:else if id === 'mode' && connectedRoom}
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold {section === 'mode' ? 'bg-zinc-950/20 text-zinc-950' : 'bg-emerald-500/20 text-emerald-300'}">
+                  {hud?.drivers.length ?? 1}
+                </span>
+              {/if}
+            {:else if id === 'judge' && anyFalseStart}
+              <span class="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
             {/if}
           </button>
         {/each}
@@ -1067,21 +1359,28 @@
     </div>
 
     <!-- Bottom Live Status Widget -->
-    <div class="p-3 border-t border-zinc-800/80 space-y-2 text-[11px]">
-      <div class="flex items-center justify-between px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-800">
-        <span class="text-zinc-400">{tr(lang, 'Телеметрия', 'Telemetry')}</span>
-        <span class="font-bold {hud?.connected_telemetry ? 'text-emerald-400' : 'text-amber-400'}">
-          {hud?.connected_telemetry ? `OK · ${hud.game}` : tr(lang, 'Ожидание', 'Waiting')}
-        </span>
-      </div>
-      <div class="flex gap-1.5">
+    <div class="p-2.5 border-t border-zinc-800/80 space-y-2 text-[11px]">
+      {#if !sidebarCollapsed}
+        <div class="flex items-center justify-between px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-800">
+          <span class="text-zinc-400">{tr(lang, 'Телеметрия', 'Telemetry')}</span>
+          <span class="font-bold {hud?.connected_telemetry ? 'text-emerald-400' : 'text-amber-400'}">
+            {hud?.connected_telemetry ? `OK · ${hud.game}` : tr(lang, 'Ожидание', 'Waiting')}
+          </span>
+        </div>
+      {/if}
+      <div class="flex {sidebarCollapsed ? 'flex-col' : ''} gap-1.5">
         <button
           onclick={toggleOverlayEdit}
+          title={tr(lang, `Редактировать позиции HUD (${hotkeyHud || '—'})`, `Edit HUD positions (${hotkeyHud || '—'})`)}
           class="flex-1 py-1.5 rounded-lg font-semibold border transition cursor-pointer {hud?.overlay_edit_mode
             ? 'bg-amber-500 text-zinc-950 border-amber-400'
             : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'}"
         >
-          {hud?.overlay_edit_mode ? tr(lang, 'Фиксировать', 'Lock HUD') : `✥ HUD (${hotkeyHud || '—'})`}
+          {#if sidebarCollapsed}
+            {hud?.overlay_edit_mode ? '✓' : '🎛️'}
+          {:else}
+            {hud?.overlay_edit_mode ? tr(lang, 'Фиксировать', 'Lock HUD') : `HUD (${hotkeyHud || '—'})`}
+          {/if}
         </button>
         <button
           onclick={toggleOverlay}
@@ -1099,11 +1398,16 @@
   <!-- Main Workspace Area -->
   <div class="flex-1 flex flex-col min-w-0">
     <!-- Top Context & Quick-Action Bar -->
-    <header class="px-5 py-2.5 border-b border-zinc-800/80 bg-zinc-900/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-      <div class="flex items-center gap-2 min-w-0">
+    <header class="px-4 py-2.5 border-b border-zinc-800/80 bg-zinc-900/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <span class="px-2 py-0.5 rounded-full text-[11px] font-bold border {hud?.connected_telemetry
+          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+          : 'bg-zinc-900 border-zinc-700 text-zinc-400'}">
+          {hud?.connected_telemetry ? `${hud.game}${hud.detected_vehicle ? ` · ${hud.detected_vehicle}` : ''}` : tr(lang, 'Нет игры', 'No Game')}
+        </span>
         <button
           onclick={() => (section = 'track')}
-          class="font-bold text-zinc-100 hover:text-amber-400 transition truncate cursor-pointer"
+          class="font-bold text-zinc-100 hover:text-amber-400 transition truncate max-w-48 cursor-pointer"
           title={tr(lang, 'Выбрать трассу', 'Select track')}
         >
           {hud?.track_name ?? tr(lang, 'Трасса не выбрана', 'No track selected')}
@@ -1111,9 +1415,12 @@
         {#if connectedRoom}
           <button
             onclick={() => (section = 'mode')}
-            class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
+            class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer font-mono"
           >
             {hud?.room_has_password ? '🔒 ' : ''}{hud?.room_code ?? roomCode} · {hud?.drivers.length ?? 1}
+            {#if (hud?.rtt_ms ?? 0) > 0}
+              · {hud?.rtt_ms}ms
+            {/if}
           </button>
           <span class="px-2 py-0.5 rounded-full font-bold {hud?.is_host
             ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
@@ -1150,7 +1457,7 @@
             class="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold cursor-pointer"
             title={tr(lang, `Запустить светофор (${hotkeyLights || '—'})`, `Start countdown lights (${hotkeyLights || '—'})`)}
           >
-            🚦 {tr(lang, 'Старт', 'Start')} {hotkeyLights ? `(${hotkeyLights})` : ''}
+            🚦 {tr(lang, 'Старт', 'Start')} {#if hotkeyLights}<kbd class="ml-0.5 px-1 py-0.5 rounded bg-zinc-950/60 text-[10px] font-mono">{hotkeyLights}</kbd>{/if}
           </button>
         {/if}
         {#if (canControlRace || hud?.track_mode === 'free_dragy') && hud?.track_name}
@@ -1159,19 +1466,19 @@
             class="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 font-semibold cursor-pointer"
             title={tr(lang, `Сбросить заезд (${hotkeyReset || '—'})`, `Reset race (${hotkeyReset || '—'})`)}
           >
-            🔄 {tr(lang, 'Сброс', 'Reset')} {hotkeyReset ? `(${hotkeyReset})` : ''}
+            🔄 {tr(lang, 'Сброс', 'Reset')} {#if hotkeyReset}<kbd class="ml-0.5 px-1 py-0.5 rounded bg-zinc-950/60 text-[10px] font-mono">{hotkeyReset}</kbd>{/if}
           </button>
         {/if}
         <button
           onclick={toggleOverlay}
-          class="px-2.5 py-1 rounded-lg border font-semibold cursor-pointer {overlayVisible
+          class="px-2 py-1 rounded-lg border font-semibold cursor-pointer {overlayVisible
             ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
             : 'bg-zinc-900 border-zinc-700 text-zinc-400'}"
           title={tr(lang, `Вкл/Выкл игровой HUD (${hotkeyToggleHud || '—'})`, `Toggle in-game HUD (${hotkeyToggleHud || '—'})`)}
         >
-          {overlayVisible ? '👁 HUD' : '🚫 HUD'}
+          {overlayVisible ? '👁' : '🚫'} {#if hotkeyToggleHud}<kbd class="px-1 rounded bg-zinc-950/60 text-[10px] font-mono">{hotkeyToggleHud}</kbd>{/if}
         </button>
-        <span class="pl-2 text-zinc-300 font-mono font-bold tabular-nums">
+        <span class="pl-1.5 text-zinc-300 font-mono font-bold tabular-nums">
           {Math.round(spd.value)} {spd.unit} · G{hud?.gear ?? 0}
         </span>
       </div>
@@ -1605,7 +1912,7 @@
                     />
                   </label>
                 </div>
-                <div class="flex gap-2 text-xs">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
                   <button
                     onclick={joinExistingRoom}
                     class="px-5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold cursor-pointer"
@@ -1621,29 +1928,60 @@
                     </button>
                   {/if}
                 </div>
+                {#if recentRooms.length > 0}
+                  <div class="flex flex-wrap items-center gap-1.5 text-[11px] pt-1">
+                    <span class="text-zinc-500">{tr(lang, 'Недавние:', 'Recent:')}</span>
+                    {#each recentRooms as rr}
+                      <button
+                        onclick={() => {
+                          serverUrl = rr.serverUrl;
+                          roomCode = rr.roomCode;
+                          joinExistingRoom();
+                        }}
+                        class="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 font-mono cursor-pointer"
+                        title={rr.serverUrl}
+                      >
+                        ⏱ {rr.label}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
               {/if}
 
               {#if connectedRoom}
                 <div class="pt-3 border-t border-zinc-800 space-y-3">
-                  <!-- Ready Check + Spectator Mode Toggle -->
+                  <!-- Ready Check + Staging Indicator + Spectator Mode Toggle -->
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                    <div class="flex items-center justify-between p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                    <div class="flex items-center justify-between p-3.5 rounded-xl bg-zinc-950 border {myReady && !hud?.spectator_mode ? 'border-emerald-500/50' : 'border-zinc-800'}">
                       <div>
-                        <div class="font-bold text-zinc-200">{tr(lang, 'Готовность к старту', 'Start Ready Check')}</div>
-                        <div class="text-[11px] text-zinc-400">
+                        <div class="font-bold text-zinc-100 flex items-center gap-2">
+                          <span>{tr(lang, 'Готовность к старту', 'Start Ready Check')}</span>
+                          {#if !hud?.spectator_mode}
+                            {#if myDriverInfo?.in_start_zone}
+                              <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                                🟢 {tr(lang, 'На старте', 'Staged')}
+                              </span>
+                            {:else}
+                              <span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px]">
+                                🟡 {tr(lang, 'Встаньте на старт', 'Move to start')}
+                              </span>
+                            {/if}
+                          {/if}
+                        </div>
+                        <div class="text-[11px] text-zinc-400 mt-0.5">
                           {hud?.spectator_mode
                             ? tr(lang, 'Не требуется для наблюдателей и судей', 'Not required for Spectators & Judges')
-                            : tr(lang, 'Отметьте, когда встали на линию', 'Mark ready when staged on the line')}
+                            : tr(lang, 'Ожидание старта от судьи — нажмите «Готов», когда встанете на линию', 'Waiting for Judge start — mark Ready once staged')}
                         </div>
                       </div>
                       <button
                         onclick={toggleReady}
                         disabled={hud?.spectator_mode}
-                        class="px-3 py-1.5 rounded-lg font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed {myReady && !hud?.spectator_mode
-                          ? 'bg-emerald-500 text-zinc-950'
-                          : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-300'}"
+                        class="px-4 py-2 rounded-xl font-black cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 {myReady && !hud?.spectator_mode
+                          ? 'bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/20'
+                          : 'bg-zinc-800 hover:bg-emerald-500/20 hover:text-emerald-300 text-zinc-200'}"
                       >
-                        {myReady && !hud?.spectator_mode ? tr(lang, '✓ Готов', '✓ Ready') : tr(lang, 'Не готов', 'Not ready')}
+                        {myReady && !hud?.spectator_mode ? tr(lang, '✓ Готов', '✓ Ready') : tr(lang, 'Я готов', 'Mark Ready')}
                       </button>
                     </div>
                     <div class="flex items-center justify-between p-3 rounded-xl bg-zinc-950 border border-zinc-800">
@@ -1674,100 +2012,52 @@
                     </div>
                   </div>
 
-                  <!-- Roster with Roles, Admin Role Selector & Transfer Admin -->
-                  <div class="space-y-1.5">
-                    <div class="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                      <span>{tr(lang, 'Участники комнаты', 'Room Participants')} ({hud?.drivers.length ?? 0})</span>
-                      {#if !anyExplicitJudge}
-                        <span class="text-[10px] font-normal normal-case text-amber-300/80">
-                          {tr(lang, 'Судья не назначен — обязанности судьи у админа комнаты', 'No Judge assigned — room Admin acts as Judge')}
-                        </span>
+                  <!-- Room Summary & Shortcut to Admin/Judge Panel (user roster moved to Judge & Admin menu) -->
+                  <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
+                    <div class="text-zinc-300">
+                      {tr(lang, 'Участников в комнате:', 'Participants in room:')}
+                      <strong class="text-amber-400">{hud?.drivers.length ?? 0}</strong>
+                      · {tr(lang, 'Фаза:', 'Phase:')}
+                      <strong class="uppercase text-emerald-400">{hud?.room_phase ?? 'lobby'}</strong>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      {#if canOpenJudgeAdminMenu}
+                        <button
+                          onclick={() => (section = 'judge')}
+                          class="px-3.5 py-1.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-zinc-950 font-bold cursor-pointer"
+                        >
+                          ⚖️ {tr(lang, 'Открыть панель Админа / Судьи', 'Open Admin / Judge Panel')}
+                        </button>
                       {/if}
+                      <button
+                        onclick={() => (section = 'track')}
+                        class="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold cursor-pointer"
+                      >
+                        {tr(lang, 'Далее: Выбор трассы →', 'Next: Select Track →')}
+                      </button>
                     </div>
-                    <div class="space-y-1.5">
-                      {#each hud?.drivers ?? [] as d}
-                        {@const effRole: DriverRole = d.role ?? (d.spectator ? 'spectator' : 'racer')}
-                        {@const isRowHost = d.driver_id === hud?.host_id}
-                        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs">
-                          <div class="flex flex-wrap items-center gap-1.5">
-                            <span class="font-bold text-zinc-100">{d.name}</span>
-                            <span class="text-[11px] text-zinc-500">({d.truck_label})</span>
-                            {#if isRowHost}
-                              <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
-                                👑 {tr(lang, 'Админ', 'Admin')}
-                              </span>
-                            {/if}
-                            {#if effRole === 'judge' || (isRowHost && !anyExplicitJudge)}
-                              <span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] font-bold">
-                                ⚖️ {tr(lang, 'Судья', 'Judge')}
-                              </span>
-                            {/if}
-                            {#if effRole === 'spectator'}
-                              <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold">
-                                👁 {tr(lang, 'Наблюдатель', 'Spectator')}
-                              </span>
-                            {:else if effRole === 'racer'}
-                              <span class="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px]">
-                                🏎 {tr(lang, 'Гонщик', 'Racer')}
-                              </span>
-                              {#if d.ready}
-                                <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-                                  ✓ {tr(lang, 'Готов', 'Ready')}
-                                </span>
-                              {/if}
-                            {/if}
-                          </div>
-                          {#if hud?.is_host}
-                            <div class="flex items-center gap-1.5">
-                              <select
-                                value={effRole}
-                                onchange={(e) =>
-                                  changeDriverRole(
-                                    d.driver_id,
-                                    (e.currentTarget as HTMLSelectElement).value as DriverRole,
-                                    d.name,
-                                  )}
-                                title={tr(lang, 'Изменить роль участника', 'Change participant role')}
-                                class="px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-zinc-200 text-[11px] font-semibold cursor-pointer focus:border-amber-500 outline-none"
-                              >
-                                <option value="racer">🏎 {tr(lang, 'Гонщик', 'Racer')}</option>
-                                <option value="spectator">👁 {tr(lang, 'Наблюдатель', 'Spectator')}</option>
-                                <option value="judge">⚖️ {tr(lang, 'Судья', 'Judge')}</option>
-                              </select>
-                              {#if d.driver_id !== hud?.my_driver_id}
-                                <button
-                                  onclick={() => transferAdminTo(d.driver_id, d.name)}
-                                  class="px-2.5 py-1 rounded bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-300 text-[11px] font-semibold transition cursor-pointer"
-                                >
-                                  {tr(lang, 'Передать админку', 'Make Admin')}
-                                </button>
-                                <button
-                                  onclick={() => kickParticipant(d.driver_id, d.name)}
-                                  class="px-2.5 py-1 rounded bg-red-500/15 border border-red-500/30 hover:bg-red-500 hover:text-white text-red-300 text-[11px] font-semibold transition cursor-pointer"
-                                >
-                                  {tr(lang, 'Кикнуть', 'Kick')}
-                                </button>
-                              {/if}
-                            </div>
-                          {/if}
-                        </div>
-                      {/each}
-                    </div>
-                  </div>
-
-                  <div class="flex justify-end">
-                    <button
-                      onclick={() => (section = 'track')}
-                      class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs cursor-pointer"
-                    >
-                      {tr(lang, 'Далее: Выбор трассы →', 'Next: Select Track →')}
-                    </button>
                   </div>
                 </div>
               {/if}
             </div>
           {/if}
         </div>
+
+      <!-- ==================== ADMIN & JUDGE PANEL ==================== -->
+      {:else if section === 'judge' && hud && canOpenJudgeAdminMenu}
+        <JudgeAdminPanel
+          {hud}
+          {savedTracks}
+          {lang}
+          onStatus={(msg) => {
+            errorMsg = null;
+            statusMsg = msg;
+          }}
+          onError={(msg) => {
+            errorMsg = msg;
+          }}
+          onSelectTrack={loadSavedTrack}
+        />
 
       <!-- ==================== STEP 3: TRACK SELECTION & RECORDER ==================== -->
       {:else if section === 'track'}
@@ -1929,15 +2219,68 @@
               />
             {:else}
               <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-4">
-                <div class="flex items-center justify-between">
-                  <span class="text-xs font-bold text-zinc-300">{tr(lang, 'Сохранённые трассы', 'Saved Tracks')} ({userTracks.length})</span>
-                  <button
-                    onclick={() => (showImportJson = !showImportJson)}
-                    class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
-                  >
-                    {showImportJson ? tr(lang, 'Скрыть импорт', 'Hide Import') : tr(lang, '+ Импорт кода / JSON', '+ Import Code / JSON')}
-                  </button>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-zinc-300">{tr(lang, 'Сохранённые трассы', 'Saved Tracks')} ({filteredUserTracks.length}/{userTracks.length})</span>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <button
+                      onclick={() => invoke('open_data_dir')}
+                      class="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
+                      title={tr(lang, 'Открыть папку Documents\\DRAGGY', 'Open Documents\\DRAGGY folder')}
+                    >
+                      📁 {tr(lang, 'Папка', 'Folder')}
+                    </button>
+                    <label class="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-sky-300 text-xs font-semibold cursor-pointer">
+                      📂 {tr(lang, 'Импорт .json файла', 'Import .json File')}
+                      <input type="file" accept=".json,application/json" onchange={importTrackFromFile} class="hidden" />
+                    </label>
+                    <button
+                      onclick={() => {
+                        showImportJson = !showImportJson;
+                        importFeedback = null;
+                      }}
+                      class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
+                    >
+                      {showImportJson ? tr(lang, 'Скрыть импорт', 'Hide Import') : tr(lang, '+ Импорт кода / JSON', '+ Import Code / JSON')}
+                    </button>
+                  </div>
                 </div>
+
+                <!-- Search & Filter Bar -->
+                {#if userTracks.length > 0}
+                  <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <input
+                      bind:value={trackSearch}
+                      placeholder={tr(lang, 'Поиск трассы...', 'Search tracks...')}
+                      class="flex-1 min-w-40 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200"
+                    />
+                    <div class="flex flex-wrap gap-1">
+                      {#each [
+                        ['all', tr(lang, 'Все', 'All')],
+                        ['drag', 'Drag'],
+                        ['circuit', tr(lang, 'Кольцо', 'Circuit')],
+                        ['ATS', 'ATS'],
+                        ['ETS2', 'ETS2'],
+                      ] as [fid, flbl]}
+                        <button
+                          onclick={() => (trackFilter = fid as typeof trackFilter)}
+                          class="px-2.5 py-1 rounded-lg font-semibold cursor-pointer {trackFilter === fid
+                            ? 'bg-amber-500 text-zinc-950'
+                            : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-200'}"
+                        >
+                          {flbl}
+                        </button>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
+
+                {#if importFeedback}
+                  <div class="px-3 py-2 rounded-xl text-xs font-semibold {importFeedback.ok
+                    ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
+                    : 'bg-red-500/15 border border-red-500/40 text-red-300'}">
+                    {importFeedback.ok ? '✅' : '⚠️'} {importFeedback.text}
+                  </div>
+                {/if}
 
                 {#if showImportJson}
                   <div class="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2 text-xs">
@@ -1956,52 +2299,85 @@
                   </div>
                 {/if}
 
-                {#if userTracks.length === 0}
+                {#if filteredUserTracks.length === 0}
                   <p class="text-xs text-zinc-400">
-                    {tr(lang, 'У вас пока нет сохранённых трасс. Перейдите во вкладку «Разметить новую трассу» или импортируйте JSON!', 'You have no saved tracks yet. Go to "Record New Track" or import JSON!')}
+                    {userTracks.length === 0
+                      ? tr(lang, 'У вас пока нет сохранённых трасс. Перейдите во вкладку «Разметить новую трассу» или импортируйте JSON!', 'You have no saved tracks yet. Go to "Record New Track" or import JSON!')
+                      : tr(lang, 'Нет трасс по выбранному фильтру.', 'No tracks match the filter.')}
                   </p>
                 {:else}
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {#each userTracks as t}
-                      <div class="p-3.5 rounded-xl bg-zinc-950 border flex items-center justify-between gap-2 {hud?.track_name === t.name
+                    {#each filteredUserTracks as t}
+                      <div class="p-3.5 rounded-xl bg-zinc-950 border flex flex-col gap-2.5 {hud?.track_name === t.name
                         ? 'border-emerald-500'
                         : 'border-zinc-800'}">
-                        <div class="min-w-0">
-                          <div class="font-bold text-sm truncate">{t.name}</div>
-                          <div class="text-[11px] text-zinc-400">
-                            {t.mode === 'drag' ? 'Drag' : tr(lang, `Кольцо · ${t.laps} кр.`, `Circuit · ${t.laps} laps`)} · {t.gates.length} {tr(lang, 'ворот', 'gates')}
+                        <div class="flex items-center justify-between gap-2.5 min-w-0">
+                          <TrackPreviewSvg track={t} size={44} />
+                          <div class="min-w-0 flex-1">
+                            <div class="font-bold text-sm text-zinc-100 truncate" title={t.name}>{t.name}</div>
+                            <div class="text-[11px] text-zinc-400 mt-0.5">
+                              {t.game} · {t.mode === 'drag' ? 'Drag' : tr(lang, `Кольцо · ${t.laps} кр.`, `Circuit · ${t.laps} laps`)} · {t.gates.length} {tr(lang, 'ворот', 'gates')}
+                            </div>
                           </div>
-                        </div>
-                        <div class="flex items-center gap-1.5 shrink-0">
-                          <button
-                            onclick={() => copyTrackShareCode(t)}
-                            class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-sky-300 text-xs cursor-pointer"
-                            title={tr(lang, 'Скопировать короткий код трассы для отправки другу', 'Copy short track share code')}
-                          >
-                            🔗 {tr(lang, 'Код', 'Code')}
-                          </button>
-                          <button
-                            onclick={() => (editingTrack = t)}
-                            class="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-300 text-xs cursor-pointer"
-                            title={tr(lang, 'Редактировать точки и регламент', 'Edit gates & regulations')}
-                          >
-                            ✏️
-                          </button>
                           <button
                             onclick={() => loadSavedTrack(t)}
-                            class="px-3 py-1.5 rounded-lg font-bold text-xs cursor-pointer {hud?.track_name === t.name
+                            class="px-3 py-1.5 rounded-lg font-bold text-xs shrink-0 cursor-pointer {hud?.track_name === t.name
                               ? 'bg-emerald-500 text-zinc-950'
                               : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'}"
                           >
                             {hud?.track_name === t.name ? tr(lang, 'Выбрана', 'Active') : tr(lang, 'Выбрать', 'Load')}
                           </button>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-zinc-800/70">
                           <button
-                            onclick={() => deleteTrack(t.id)}
-                            class="px-2 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white text-xs cursor-pointer"
-                            title={tr(lang, 'Удалить трассу', 'Delete track')}
+                            onclick={() => copyTrackShareCode(t)}
+                            class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-sky-300 text-[11px] font-semibold cursor-pointer"
+                            title={tr(lang, 'Скопировать короткий код трассы для отправки другу', 'Copy short track share code')}
                           >
-                            🗑
+                            🔗 {tr(lang, 'Код', 'Code')}
                           </button>
+                          <button
+                            onclick={() => exportTrackToFile(t)}
+                            class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                            title={tr(lang, 'Скачать файл трассы .json', 'Export track as .json file')}
+                          >
+                            💾 .json
+                          </button>
+                          <button
+                            onclick={() => (editingTrack = t)}
+                            class="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-amber-500 hover:text-zinc-950 text-zinc-300 text-[11px] cursor-pointer"
+                            title={tr(lang, 'Редактировать точки и регламент', 'Edit gates & regulations')}
+                          >
+                            ✏️ {tr(lang, 'Ред.', 'Edit')}
+                          </button>
+                          {#if confirmDeleteTrackId === t.id}
+                            <div class="ml-auto flex items-center gap-1 text-[11px]">
+                              <span class="text-red-300 font-bold">{tr(lang, 'Удалить?', 'Delete?')}</span>
+                              <button
+                                onclick={() => {
+                                  confirmDeleteTrackId = null;
+                                  deleteTrack(t.id);
+                                }}
+                                class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white font-bold cursor-pointer"
+                              >
+                                {tr(lang, 'Да', 'Yes')}
+                              </button>
+                              <button
+                                onclick={() => (confirmDeleteTrackId = null)}
+                                class="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 cursor-pointer"
+                              >
+                                {tr(lang, 'Нет', 'No')}
+                              </button>
+                            </div>
+                          {:else}
+                            <button
+                              onclick={() => (confirmDeleteTrackId = t.id)}
+                              class="ml-auto px-2 py-1 rounded-lg bg-red-500/15 hover:bg-red-500 text-red-300 hover:text-white text-[11px] cursor-pointer"
+                              title={tr(lang, 'Удалить трассу', 'Delete track')}
+                            >
+                              🗑
+                            </button>
+                          {/if}
                         </div>
                       </div>
                     {/each}
@@ -2010,8 +2386,28 @@
               </div>
             {/if}
           {:else}
-            <!-- Track Recorder -->
+            <!-- Track Recorder with 4-Step Wizard Bar & Live Distance -->
             <div class="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-4">
+              <div class="grid grid-cols-4 gap-2 text-[11px] font-bold">
+                <div class="px-2.5 py-1.5 rounded-lg border {!recActive ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'}">
+                  1. {tr(lang, 'Параметры', 'Setup')}
+                </div>
+                <div class="px-2.5 py-1.5 rounded-lg border {recActive && recGateCount === 0 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : recActive ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-zinc-950 border-zinc-800 text-zinc-500'}">
+                  2. {tr(lang, 'Старт', 'Start')}
+                </div>
+                <div class="px-2.5 py-1.5 rounded-lg border {recActive && recGateCount > 0 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-zinc-950 border-zinc-800 text-zinc-500'}">
+                  3. {tr(lang, 'Ворота', 'Gates')} ({recGateCount}) {#if hotkeyGate}<kbd class="px-1 rounded bg-zinc-950 text-[10px]">{hotkeyGate}</kbd>{/if}
+                </div>
+                <div class="px-2.5 py-1.5 rounded-lg border {recActive && recGateCount >= (recMode === 'drag' ? 1 : 2) ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300' : 'bg-zinc-950 border-zinc-800 text-zinc-500'}">
+                  4. {tr(lang, 'Сохранить', 'Save')}
+                </div>
+              </div>
+              {#if recActive && lastRecorderGateDistM != null}
+                <div class="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-300 flex items-center justify-between">
+                  <span>{tr(lang, 'Расстояние от последних поставленных ворот:', 'Distance from last placed gate:')}</span>
+                  <strong class="font-mono text-amber-400">{lastRecorderGateDistM} {tr(lang, 'м', 'm')}</strong>
+                </div>
+              {/if}
               <div class="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
                 <label class="col-span-2 space-y-1">
                   <span class="text-zinc-400">{tr(lang, 'Название трассы', 'Track Name')}</span>
@@ -2137,11 +2533,21 @@
                 </button>
               {:else}
                 <span class="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-400">
-                  👑 {tr(lang, 'Стартом и сбросом управляет Админ или Судья комнаты', 'Start & reset controlled by Room Admin or Judge')}
+                  ⚖️ {tr(lang, 'Стартом и завершением заезда управляет Судья комнаты', 'Start & finish controlled by Room Judge')}
                 </span>
               {/if}
             </div>
           </div>
+
+          {#if hud?.announcement_text}
+            <div class="p-3 rounded-2xl border-2 font-bold text-sm text-center {hud.announcement_kind === 'red_flag'
+              ? 'bg-red-600/20 border-red-500 text-red-200'
+              : hud.announcement_kind === 'warn'
+                ? 'bg-amber-500/20 border-amber-500 text-amber-200'
+                : 'bg-sky-500/20 border-sky-500 text-sky-200'}">
+              📢 {hud.announcement_text}
+            </div>
+          {/if}
 
           {#if hud?.track_mode === 'free_dragy'}
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
@@ -2222,9 +2628,17 @@
                 <tbody>
                   {#each hud.standings as row}
                     {@const rowSpd = formatSpeed(row.speed_kph, hud.game, hud.speed_unit)}
+                    {@const canSeeFs = Boolean(row.false_start && (hud.is_host || hud.is_judge || row.driver_id === hud.my_driver_id))}
                     <tr class="border-b border-zinc-800/50">
                       <td class="py-1.5 font-bold text-amber-400">P{row.position}</td>
-                      <td class="font-medium">{row.name} {!row.valid ? '⚠️' : ''}</td>
+                      <td class="font-medium">
+                        {row.name} {!row.valid ? '⚠️' : ''}
+                        {#if canSeeFs}
+                          <span class="ml-1 px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">
+                            🚨 {tr(lang, 'ФАЛЬСТАРТ', 'FS')}
+                          </span>
+                        {/if}
+                      </td>
                       <td>{row.lap}</td>
                       <td>{row.position === 1 ? 'LEADER' : row.gap_to_leader_ms != null ? `+${formatMs(row.gap_to_leader_ms)}` : '--'}</td>
                       <td class="text-emerald-400">{formatMs(row.best_lap_ms)}</td>
@@ -2318,10 +2732,41 @@
           <!-- Detailed Checkpoint Telemetry Table + Final Row (Circuit / Drag with gates) -->
           {#if hud?.track_mode !== 'free_dragy' || (hud?.gate_splits.length ?? 0) > 0}
           <section class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <h3 class="text-sm font-bold">{tr(lang, 'Прохождение точек и итоговые результаты', 'Gate Splits & Final Results')}</h3>
-              <div class="flex items-center gap-2 text-xs text-zinc-400">
+              <div class="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                 <span>{tr(lang, 'Отсечек:', 'Splits:')} {hud?.gate_splits.length ?? 0} · {spd.unit}</span>
+                {#if hud && hud.final_results.length > 0}
+                  <button
+                    onclick={() => {
+                      const fin = hud!.final_results[0];
+                      inspectedRun = {
+                        id: `live-${Date.now()}`,
+                        trackName: hud!.track_name ?? 'Track',
+                        finishedAt: new Date().toISOString(),
+                        entry: fin,
+                      };
+                      section = 'history';
+                    }}
+                    class="px-2.5 py-1 rounded bg-purple-500/20 hover:bg-purple-500/35 border border-purple-500/40 text-purple-200 font-semibold cursor-pointer"
+                  >
+                    📊 {tr(lang, 'Статистика', 'Stats')}
+                  </button>
+                  <button
+                    onclick={() =>
+                      exportDragyResultCardPng({
+                        trackName: hud!.track_name ?? 'Track',
+                        roomCode: hud!.room_code ?? 'SOLO',
+                        finishedAt: new Date().toISOString(),
+                        entry: hud!.final_results[0],
+                        useMph: spd.isMph,
+                        lang,
+                      })}
+                    class="px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 text-emerald-200 font-semibold cursor-pointer"
+                  >
+                    📸 PNG
+                  </button>
+                {/if}
                 {#if hud && hud.gate_splits.length > 0}
                   <button onclick={exportSplitsCsv} class="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer">
                     {tr(lang, 'Копировать CSV', 'Copy CSV')}
@@ -2416,7 +2861,7 @@
                   ? 'bg-amber-500 text-zinc-950'
                   : 'bg-zinc-900 border border-zinc-800 text-zinc-400'}"
               >
-                📜 {tr(lang, 'Все заезды', 'All Runs')} ({raceHistory.length})
+                📜 {tr(lang, 'Все заезды', 'All Runs')} ({nonEmptyRaceHistory.length})
               </button>
               <button
                 onclick={() => (historyTab = 'records')}
@@ -2440,8 +2885,21 @@
             </div>
           </div>
 
-          {#if historyTab !== 'compare' && raceHistory.length > 0}
+          {#if historyTab !== 'compare' && nonEmptyRaceHistory.length > 0}
             <div class="flex flex-wrap items-center gap-2 text-xs">
+              <input
+                bind:value={historySearch}
+                placeholder={tr(lang, 'Поиск по пилоту, авто или трассе...', 'Search driver, vehicle or track...')}
+                class="flex-1 min-w-44 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-200"
+              />
+              <select
+                bind:value={historySort}
+                class="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-200"
+              >
+                <option value="date">🕒 {tr(lang, 'По дате', 'By Date')}</option>
+                <option value="time">⏱ {tr(lang, 'Лучшее время', 'Fastest Time')}</option>
+                <option value="speed">⚡ {tr(lang, 'Макс. скорость', 'Top Speed')}</option>
+              </select>
               <select
                 bind:value={historyTrackFilter}
                 class="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-200"
@@ -2460,28 +2918,65 @@
                   <option value={vn}>{vn}</option>
                 {/each}
               </select>
-              {#if historyTrackFilter || historyVehicleFilter}
+              {#if historyTrackFilter || historyVehicleFilter || historySearch}
                 <button
                   onclick={() => {
                     historyTrackFilter = '';
                     historyVehicleFilter = '';
+                    historySearch = '';
                   }}
                   class="px-2.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
                 >
-                  {tr(lang, 'Сбросить фильтры', 'Clear Filters')}
+                  {tr(lang, 'Сбросить', 'Clear')}
                 </button>
               {/if}
-              <button
-                onclick={clearInvalidHistory}
-                class="ml-auto px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 cursor-pointer"
-                title={tr(lang, 'Удалить все невалидные заезды из локальной БД', 'Delete all invalid runs from local DB')}
-              >
-                🧹 {tr(lang, 'Удалить невалидные', 'Clear Invalid')}
-              </button>
+              {#if confirmClearInvalid}
+                <div class="ml-auto flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-red-500/15 border border-red-500/40">
+                  <span class="text-red-200 font-bold">{tr(lang, 'Удалить все невалидные?', 'Delete all invalid?')}</span>
+                  <button
+                    onclick={() => {
+                      confirmClearInvalid = false;
+                      clearInvalidHistory();
+                    }}
+                    class="px-2 py-0.5 rounded bg-red-600 text-white font-bold cursor-pointer"
+                  >
+                    {tr(lang, 'Да', 'Yes')}
+                  </button>
+                  <button
+                    onclick={() => (confirmClearInvalid = false)}
+                    class="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 cursor-pointer"
+                  >
+                    {tr(lang, 'Нет', 'No')}
+                  </button>
+                </div>
+              {:else}
+                <button
+                  onclick={() => (confirmClearInvalid = true)}
+                  class="ml-auto px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 cursor-pointer"
+                  title={tr(lang, 'Удалить все невалидные заезды из локальной БД', 'Delete all invalid runs from local DB')}
+                >
+                  🧹 {tr(lang, 'Удалить невалидные', 'Clear Invalid')}
+                </button>
+              {/if}
             </div>
           {/if}
 
-          {#if historyTab === 'compare'}
+          {#if inspectedRun}
+            <div class="space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-amber-400">
+                  📊 {tr(lang, 'Подробная статистика заезда', 'Detailed Run Analytics')}
+                </span>
+                <button
+                  onclick={() => (inspectedRun = null)}
+                  class="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
+                >
+                  ← {tr(lang, 'Назад к истории', 'Back to History')}
+                </button>
+              </div>
+              <CompareRuns runA={inspectedRun} runB={null} useMph={spd.isMph} {lang} />
+            </div>
+          {:else if historyTab === 'compare'}
             {#if compareSelection.length < 2}
               <div class="p-6 rounded-2xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-400 space-y-2">
                 <p>{tr(lang, `Выберите 2 заезда во вкладке «Все заезды» кнопкой «+ Сравнить» (сейчас выбрано: ${compareSelection.length}/2).`, `Select 2 runs in "All Runs" using "+ Compare" (selected: ${compareSelection.length}/2).`)}</p>
@@ -2608,6 +3103,32 @@
                                 {expandedHistoryKey === mapKey ? tr(lang, 'Скрыть карту', 'Hide Map') : tr(lang, '🗺️ Карта', '🗺️ Map')}
                               </button>
                             {/if}
+                            <button
+                              onclick={() => {
+                                inspectedRun = {
+                                  id: mapKey,
+                                  trackName: rec.track_name,
+                                  finishedAt: rec.finished_at,
+                                  entry: r,
+                                };
+                              }}
+                              class="px-2 py-0.5 rounded bg-purple-500/15 border border-purple-500/35 text-purple-300 hover:bg-purple-500/30 text-[11px] font-semibold cursor-pointer"
+                            >
+                              📊 {tr(lang, 'Статистика', 'Stats')}
+                            </button>
+                            <button
+                              onclick={() =>
+                                compareRunWithPb({
+                                  id: mapKey,
+                                  trackName: rec.track_name,
+                                  finishedAt: rec.finished_at,
+                                  entry: r,
+                                })}
+                              class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 hover:bg-amber-500/30 text-[11px] font-semibold cursor-pointer"
+                              title={tr(lang, 'Сравнить с лучшим заездом на этой трассе', 'Compare with Personal Best on this track')}
+                            >
+                              ⚡ vs PB
+                            </button>
                             <button
                               onclick={() =>
                                 toggleCompareRun({
@@ -2738,6 +3259,30 @@
                 class="w-4 h-4 accent-amber-500"
               />
             </label>
+            <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
+              <div>
+                <div class="font-semibold text-zinc-200">{tr(lang, 'Компактный режим спидометра', 'Compact Speedometer Mode')}</div>
+                <div class="text-[11px] text-zinc-400">{tr(lang, 'Горизонтальная полоска (скорость, передача, таймер, RPM) без 6 плиток Dragy', 'Slim horizontal strip (speed, gear, timer, RPM) without 6 Dragy tiles')}</div>
+              </div>
+              <input
+                type="checkbox"
+                bind:checked={hudCompact}
+                onchange={() => saveAppSettings()}
+                class="w-4 h-4 accent-amber-500"
+              />
+            </label>
+            <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
+              <div>
+                <div class="font-semibold text-zinc-200">{tr(lang, 'Вращать мини-карту по курсу (Навигатор)', 'Rotate Mini-Map by Heading (GPS Style)')}</div>
+                <div class="text-[11px] text-zinc-400">{tr(lang, 'Стрелка машины всегда направлена вверх, карта вращается вокруг вас', 'Vehicle arrow always points up while the track rotates around you')}</div>
+              </div>
+              <input
+                type="checkbox"
+                bind:checked={minimapRotate}
+                onchange={() => saveAppSettings()}
+                class="w-4 h-4 accent-amber-500"
+              />
+            </label>
             <div class="flex items-center justify-between pt-2 border-t border-zinc-800 text-[11px]">
               <div>
                 <div class="font-semibold text-emerald-400">
@@ -2750,6 +3295,17 @@
               <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold shrink-0">0% GPU</span>
             </div>
           </div>
+
+          <!-- Live HUD Preview (Item 14) -->
+          <HudPreview
+            {hudScale}
+            {hudOpacity}
+            {hudCompact}
+            {minimapRotate}
+            {lightsStyle}
+            {speedUnit}
+            {lang}
+          />
 
           {#if hud?.widget_layout}
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -3283,4 +3839,25 @@
       <span>{tr(lang, 'Источник:', 'Source:')} {hud?.source_name ?? '—'}</span>
     </footer>
   </div>
+
+  <!-- Floating Toast Notifications (bottom-right) -->
+  {#if toasts.length > 0}
+    <div class="fixed bottom-9 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+      {#each toasts as toast (toast.id)}
+        <div
+          class="pointer-events-auto px-3.5 py-2.5 rounded-xl border shadow-2xl text-xs flex items-start justify-between gap-3 backdrop-blur-md {toast.kind === 'err'
+            ? 'bg-red-950/95 border-red-500/60 text-red-100'
+            : 'bg-zinc-900/95 border-emerald-500/50 text-emerald-100'}"
+        >
+          <span class="leading-snug">{toast.kind === 'err' ? '⚠️' : '✅'} {toast.text}</span>
+          <button
+            onclick={() => (toasts = toasts.filter((t) => t.id !== toast.id))}
+            class="text-zinc-400 hover:text-white font-bold cursor-pointer shrink-0"
+          >
+            ✕
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
 </div>

@@ -21,6 +21,8 @@
   });
   let selectedId = $state<string | null>(null);
   let canvasEl = $state<HTMLDivElement | null>(null);
+  let lastSyncedJson = '';
+  let saving = false;
   let dragging = $state<{
     id: string;
     startClientX: number;
@@ -30,7 +32,10 @@
   } | null>(null);
 
   $effect(() => {
-    if (!dragging && obsLayout) {
+    if (!dragging && !saving && obsLayout) {
+      const incomingJson = JSON.stringify(obsLayout);
+      if (incomingJson === lastSyncedJson) return;
+      lastSyncedJson = incomingJson;
       layout = {
         canvas_width: obsLayout.canvas_width || 1920,
         canvas_height: obsLayout.canvas_height || 1080,
@@ -111,10 +116,16 @@
   );
 
   async function persist(next: ObsOverlayLayout = layout) {
+    saving = true;
+    lastSyncedJson = JSON.stringify(next);
     try {
       await invoke('save_obs_layout', { layout: next });
     } catch {
       // ignore
+    } finally {
+      setTimeout(() => {
+        saving = false;
+      }, 120);
     }
   }
 
@@ -233,8 +244,14 @@
 
   async function endDrag() {
     if (!dragging) return;
+    const snapshot: ObsOverlayLayout = {
+      ...layout,
+      widgets: layout.widgets.map((w) => ({ ...w })),
+    };
+    saving = true;
+    lastSyncedJson = JSON.stringify(snapshot);
     dragging = null;
-    await persist(layout);
+    await persist(snapshot);
   }
 </script>
 

@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use draggy_core::{DriverInfo, DriverRole, DriverStatus, RoomPhase, ServerMsg, TrackConfig};
+use draggy_core::{
+    DriverInfo, DriverRole, DriverStatus, FalseStartPolicy, RoomPhase, ServerMsg, TrackConfig,
+};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
 use crate::db::Database;
@@ -18,6 +20,10 @@ pub struct RoomState {
     pub direct_senders: HashMap<String, mpsc::UnboundedSender<String>>,
     pub tick: u64,
     pub race_epoch: u64,
+    pub false_start_policy: FalseStartPolicy,
+    pub dnf_timeout_sec: u16,
+    pub dnf_timer_started: bool,
+    pub last_live_broadcast_ms: u64,
     pub tx: broadcast::Sender<Arc<String>>,
 }
 
@@ -34,6 +40,10 @@ impl RoomState {
             direct_senders: HashMap::new(),
             tick: 0,
             race_epoch: 0,
+            false_start_policy: FalseStartPolicy::WarnOnly,
+            dnf_timeout_sec: 0,
+            dnf_timer_started: false,
+            last_live_broadcast_ms: 0,
             tx,
         }
     }
@@ -56,6 +66,13 @@ impl RoomState {
                 status: d.status,
                 spectator: d.role.is_non_racer(),
                 role: d.role,
+                false_start: d.false_start,
+                penalty_ms: d.penalty_ms,
+                selected_for_race: d.selected_for_race,
+                speed_kph: d.speed_kph,
+                gear: d.gear,
+                elapsed_ms: d.elapsed_ms,
+                in_start_zone: d.in_start_zone,
             })
             .collect();
         drivers.sort_by(|a, b| a.name.cmp(&b.name));
@@ -67,6 +84,8 @@ impl RoomState {
             drivers,
             phase: self.phase,
             has_password: self.password.is_some(),
+            false_start_policy: self.false_start_policy,
+            dnf_timeout_sec: self.dnf_timeout_sec,
         }
     }
 
@@ -92,7 +111,11 @@ impl RoomState {
     }
 
     pub fn all_finished(&self) -> bool {
-        let racers: Vec<_> = self.drivers.values().filter(|d| !d.role.is_non_racer()).collect();
+        let racers: Vec<_> = self
+            .drivers
+            .values()
+            .filter(|d| !d.role.is_non_racer() && d.selected_for_race)
+            .collect();
         !racers.is_empty()
             && racers.iter().all(|d| {
                 matches!(

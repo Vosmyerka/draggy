@@ -67,6 +67,12 @@ export interface DragMetrics {
   elevation_delta_m: number;
 }
 
+export type FalseStartPolicy =
+  | { mode: 'warn_only' }
+  | { mode: 'time_penalty'; seconds: number }
+  | { mode: 'dsq' }
+  | { mode: 'auto_restart' };
+
 export interface DriverInfo {
   driver_id: string;
   name: string;
@@ -75,6 +81,13 @@ export interface DriverInfo {
   status: string;
   spectator: boolean;
   role?: DriverRole;
+  false_start?: boolean;
+  penalty_ms?: number;
+  selected_for_race?: boolean;
+  speed_kph?: number;
+  gear?: number;
+  elapsed_ms?: number;
+  in_start_zone?: boolean;
 }
 
 export interface StandingEntry {
@@ -94,6 +107,10 @@ export interface StandingEntry {
   pos_x?: number;
   pos_z?: number;
   heading_rad?: number;
+  gear?: number;
+  false_start?: boolean;
+  penalty_ms?: number;
+  elapsed_ms?: number;
 }
 
 export interface GateSplitRecord {
@@ -127,6 +144,8 @@ export interface FinalEntry {
   valid: boolean;
   invalid_reasons?: string[];
   trail?: TrailPoint[];
+  false_start?: boolean;
+  penalty_ms?: number;
 }
 
 export interface WidgetRect {
@@ -177,6 +196,8 @@ export interface AppSettings {
   hud_scale: number;
   hud_opacity: number;
   hud_blur?: boolean;
+  hud_compact?: boolean;
+  minimap_rotate?: boolean;
   auto_hide_hud: boolean;
   sound_enabled: boolean;
   sound_volume: number;
@@ -189,7 +210,6 @@ export interface AppSettings {
   discord_webhook: string;
   language: 'auto' | 'ru' | 'en';
   hud_software_render?: boolean;
-  hud_blur?: boolean;
 }
 
 export interface RaceHistoryRecord {
@@ -269,6 +289,8 @@ export interface HudSnapshot {
   hud_scale: number;
   hud_opacity: number;
   hud_blur?: boolean;
+  hud_compact?: boolean;
+  minimap_rotate?: boolean;
   auto_hide_hud: boolean;
   game_window_focused: boolean;
   sound_enabled: boolean;
@@ -283,6 +305,14 @@ export interface HudSnapshot {
   free_dragy_target_m?: number;
   free_dragy_dist_m?: number;
   p2p_invite_code?: string | null;
+  false_start_policy?: FalseStartPolicy;
+  dnf_timeout_sec?: number;
+  my_selected_for_race?: boolean;
+  announcement_text?: string | null;
+  announcement_kind?: string;
+  announcement_seq?: number;
+  server_error_msg?: string | null;
+  server_error_seq?: number;
 }
 
 export interface GameInstallStatus {

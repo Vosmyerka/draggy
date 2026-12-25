@@ -21,6 +21,11 @@ pub struct DriverLiveState {
     pub pos_z: f64,
     pub heading_rad: f32,
     pub gear: i32,
+    pub elapsed_ms: u64,
+    pub in_start_zone: bool,
+    pub false_start: bool,
+    pub penalty_ms: u64,
+    pub selected_for_race: bool,
     pub last_lap_ms: Option<u64>,
     pub best_lap_ms: Option<u64>,
     pub total_ms: Option<u64>,
@@ -51,6 +56,11 @@ impl DriverLiveState {
             pos_z: 0.0,
             heading_rad: 0.0,
             gear: 0,
+            elapsed_ms: 0,
+            in_start_zone: false,
+            false_start: false,
+            penalty_ms: 0,
+            selected_for_race: true,
             last_lap_ms: None,
             best_lap_ms: None,
             total_ms: None,
@@ -64,7 +74,7 @@ impl DriverLiveState {
     }
 
     pub fn reset_for_race(&mut self) {
-        self.status = if self.spectator {
+        self.status = if self.spectator || !self.selected_for_race {
             DriverStatus::Lobby
         } else {
             DriverStatus::Running
@@ -72,6 +82,9 @@ impl DriverLiveState {
         self.lap = 1;
         self.gate_idx = 0;
         self.dist_to_next_m = f32::MAX;
+        self.elapsed_ms = 0;
+        self.false_start = false;
+        self.penalty_ms = 0;
         self.last_lap_ms = None;
         self.best_lap_ms = None;
         self.total_ms = None;
@@ -102,14 +115,19 @@ fn status_rank(status: DriverStatus) -> u8 {
 /// Then compute `gap_to_leader_ms` and `interval_ms` using the difference in `race_time_ms`
 /// at the SAME `(lap, gate_idx)` checkpoint (so gaps never jump in slow corners!).
 pub fn compute_standings(drivers: &[&DriverLiveState]) -> Vec<StandingEntry> {
-    let mut sorted: Vec<&DriverLiveState> =
-        drivers.iter().copied().filter(|d| !d.spectator).collect();
+    let mut sorted: Vec<&DriverLiveState> = drivers
+        .iter()
+        .copied()
+        .filter(|d| !d.spectator && d.selected_for_race)
+        .collect();
     sorted.sort_by(|a, b| {
         status_rank(a.status)
             .cmp(&status_rank(b.status))
             .then_with(|| match (a.status, b.status) {
                 (DriverStatus::Finished, DriverStatus::Finished) => {
-                    a.total_ms.unwrap_or(u64::MAX).cmp(&b.total_ms.unwrap_or(u64::MAX))
+                    let ta = a.total_ms.map(|t| t.saturating_add(a.penalty_ms)).unwrap_or(u64::MAX);
+                    let tb = b.total_ms.map(|t| t.saturating_add(b.penalty_ms)).unwrap_or(u64::MAX);
+                    ta.cmp(&tb)
                 }
                 _ => b
                     .lap
@@ -163,6 +181,9 @@ pub fn compute_standings(drivers: &[&DriverLiveState]) -> Vec<StandingEntry> {
             pos_z: d.pos_z,
             heading_rad: d.heading_rad,
             gear: d.gear,
+            false_start: d.false_start,
+            penalty_ms: d.penalty_ms,
+            elapsed_ms: d.elapsed_ms,
         });
     }
 
@@ -173,7 +194,9 @@ pub fn compute_standings(drivers: &[&DriverLiveState]) -> Vec<StandingEntry> {
 /// (or final finish time if both finished).
 fn compute_time_gap(behind: &DriverLiveState, ahead: &DriverLiveState) -> Option<i64> {
     if let (Some(t_b), Some(t_a)) = (behind.total_ms, ahead.total_ms) {
-        return Some(t_b as i64 - t_a as i64);
+        let tb = t_b.saturating_add(behind.penalty_ms);
+        let ta = t_a.saturating_add(ahead.penalty_ms);
+        return Some(tb as i64 - ta as i64);
     }
     if let Some(key) = behind.last_crossed_key {
         if let (Some(&t_b), Some(&t_a)) = (behind.gate_times.get(&key), ahead.gate_times.get(&key))
@@ -199,12 +222,14 @@ pub fn compute_final_results(drivers: &[&DriverLiveState]) -> Vec<FinalEntry> {
                 name: d.name.clone(),
                 vehicle_name: Some(d.truck_label.clone()),
                 status: d.status,
-                total_ms: d.total_ms,
+                total_ms: d.total_ms.map(|t| t.saturating_add(d.penalty_ms)),
                 best_lap_ms: d.best_lap_ms,
                 drag_metrics: d.drag_metrics.clone(),
                 valid: d.valid,
                 invalid_reasons: d.invalid_reasons.clone(),
                 trail: d.trail.clone(),
+                false_start: d.false_start,
+                penalty_ms: d.penalty_ms,
             })
         })
         .collect()

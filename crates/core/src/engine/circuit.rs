@@ -70,6 +70,7 @@ pub struct CircuitEngine {
     current_lap_valid: bool,
     race_valid: bool,
     false_started: bool,
+    multiplayer_locked: bool,
 }
 
 impl CircuitEngine {
@@ -96,6 +97,26 @@ impl CircuitEngine {
             current_lap_valid: true,
             race_valid: true,
             false_started: false,
+            multiplayer_locked: false,
+        }
+    }
+
+    pub fn set_multiplayer_locked(&mut self, locked: bool) {
+        self.multiplayer_locked = locked;
+        if locked && matches!(self.state, CircuitState::WaitingForStartLine) {
+            self.state = CircuitState::Idle;
+        }
+    }
+
+    pub fn is_in_start_zone(&self, snap: &TelemetrySnapshot) -> bool {
+        if !snap.sdk_active {
+            return false;
+        }
+        let stopped = snap.speed_mps.abs() <= 0.5;
+        if let Some(gate0) = self.track.gates.first() {
+            distance_point_to_segment(snap.pos_xz(), gate0.a, gate0.b) <= 45.0 && stopped
+        } else {
+            stopped
         }
     }
 
@@ -142,9 +163,13 @@ impl CircuitEngine {
 
     pub fn reset(&mut self) {
         let gate_count = self.track.gates.len();
-        self.state = match self.track.start_type {
-            StartType::Rolling => CircuitState::WaitingForStartLine,
-            _ => CircuitState::Idle,
+        self.state = if self.multiplayer_locked {
+            CircuitState::Idle
+        } else {
+            match self.track.start_type {
+                StartType::Rolling => CircuitState::WaitingForStartLine,
+                _ => CircuitState::Idle,
+            }
         };
         self.anticheat.reset();
         self.prev = None;

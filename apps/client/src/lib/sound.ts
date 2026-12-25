@@ -64,3 +64,15 @@ export function playFinish() {
 export function playFalseStart() {
   tone(160, 0.25, 0.18, 'sawtooth');
 }
+
+/** Light, pleasant chime for Judge HUD announcements & penalties */
+export function playNotify() {
+  tone(587.33, 0.08, 0.09, 'sine', 0);
+  tone(880.0, 0.13, 0.08, 'sine', 0.075);
+}
+
+/** Soft attention double-tone for Red Flag / DSQ notifications */
+export function playAlertRed() {
+  tone(330, 0.11, 0.12, 'triangle', 0);
+  tone(261.63, 0.18, 0.12, 'triangle', 0.12);
+}

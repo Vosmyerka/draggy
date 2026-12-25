@@ -12,8 +12,8 @@ pub use engine::{
 };
 pub use geometry::{GateCrossing, check_gate_crossing, distance_point_to_segment};
 pub use protocol::{
-    ClientMsg, DragMetrics, DriverInfo, DriverRole, DriverStatus, FinalEntry, GateSplitRecord,
-    RoomPhase, ServerMsg, StandingEntry, TrailPoint, ViolationKind,
+    ClientMsg, DragMetrics, DriverInfo, DriverRole, DriverStatus, FalseStartPolicy, FinalEntry,
+    GateSplitRecord, RoomPhase, ServerMsg, StandingEntry, TrailPoint, ViolationKind,
 };
 pub use telemetry::{GameId, TelemetryError, TelemetrySnapshot, TelemetrySource};
 pub use track::{

@@ -43,14 +43,15 @@ mod win_impl {
         SelectObject,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos,
-        GetSystemMetrics, GetWindowLongW, HWND_TOPMOST, IDC_SIZEALL, LoadCursorW, MSG, PM_REMOVE,
-        PeekMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos, ShowWindow,
-        TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        CS_HREDRAW, CS_VREDRAW, ClipCursor, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+        GetCursorPos, GetSystemMetrics, GetWindowLongW, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL,
+        LoadCursorW, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN,
+        SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetCursor, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage,
+        ULW_ALPHA, UpdateLayeredWindow, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
@@ -80,12 +81,18 @@ mod win_impl {
         start_cursor_y: i32,
         orig_x: i32,
         orig_y: i32,
+        edit_offset_x: i32,
+        edit_offset_y: i32,
     }
 
     struct HudThreadContext {
         runtime: Arc<Mutex<ClientRuntime>>,
         hwnd_to_widget: HashMap<isize, WidgetKind>,
         widget_sizes: HashMap<WidgetKind, (i32, i32)>,
+        widget_edit_offsets: HashMap<WidgetKind, (i32, i32)>,
+        backdrop_hwnd: HWND,
+        backdrop_reset_rect: (i32, i32, i32, i32),
+        backdrop_done_rect: (i32, i32, i32, i32),
         drag: Option<DragState>,
     }
 
@@ -548,8 +555,140 @@ mod win_impl {
         let card_a = (224.0 * alpha_mul).round() as u8;
         let fg_a = (255.0_f32 * if edit && !vis { 0.5 } else { 1.0 }).round() as u8;
 
+        let has_judge_badge = hud.my_status == "dsq"
+            || hud.my_status == "dnf"
+            || hud.my_penalty_ms > 0;
         let has_ghost = hud.ghost_delta_ms.is_some()
             && (hud.race_state == "racing" || hud.race_state == "running");
+
+        // Compact horizontal strip mode (Item 6)
+        if hud.hud_compact {
+            let top_pad = if edit { 24.0 } else { 0.0 };
+            let mut inner_h = 62.0;
+            if has_judge_badge {
+                inner_h += 24.0;
+            }
+            if has_ghost {
+                inner_h += 24.0;
+            }
+            let base_w = 272.0;
+            let w = ((base_w + if edit { 10.0 } else { 0.0 }) * s).round().max(140.0) as u32;
+            let h = ((inner_h + top_pad + if edit { 10.0 } else { 0.0 }) * s).round().max(54.0) as u32;
+            let mut pm = Pixmap::new(w, h).unwrap();
+
+            if edit {
+                draw_edit_chrome(
+                    &mut pm,
+                    fonts,
+                    if ru { "Спидометр (Компакт)" } else { "Speedometer (Compact)" },
+                    vis,
+                    ru,
+                    s,
+                );
+            }
+
+            let ox = if edit { 5.0 * s } else { 0.0 };
+            let oy = top_pad * s;
+            let cw = base_w * s;
+            let ch = inner_h * s;
+
+            fill_rounded_rect(&mut pm, ox, oy, cw, ch, 11.0 * s, rgba(9, 9, 11, card_a));
+            stroke_rounded_rect(
+                &mut pm,
+                ox + 0.5,
+                oy + 0.5,
+                cw - 1.0,
+                ch - 1.0,
+                11.0 * s,
+                rgba(63, 63, 70, (210.0 * alpha_mul) as u8),
+                1.0,
+                false,
+            );
+
+            let mph = is_mph(hud);
+            let spd_val = if mph { hud.speed_kph * 0.621_371 } else { hud.speed_kph };
+            let unit = if mph { "MPH" } else { "KM/H" };
+
+            // Speed value
+            let spd_str = format!("{}", spd_val.round() as i32);
+            fonts.draw_text(&mut pm, &spd_str, ox + 12.0 * s, oy + 34.0 * s, 28.0 * s, true, [251, 191, 36, fg_a]);
+            let spd_w = fonts.measure_width(&spd_str, 28.0 * s, true);
+            fonts.draw_text(&mut pm, unit, ox + 15.0 * s + spd_w, oy + 32.0 * s, 9.5 * s, true, [161, 161, 170, fg_a]);
+
+            // Gear pill badge
+            let gear_x = ox + 106.0 * s;
+            let gear_y = oy + 12.0 * s;
+            fill_rounded_rect(&mut pm, gear_x, gear_y, 34.0 * s, 26.0 * s, 6.0 * s, rgba(39, 39, 42, card_a));
+            stroke_rounded_rect(&mut pm, gear_x, gear_y, 34.0 * s, 26.0 * s, 6.0 * s, rgba(251, 191, 36, 120), 1.0, false);
+            fonts.draw_text_center(&mut pm, &format!("G{}", hud.gear), gear_x + 17.0 * s, gear_y + 18.0 * s, 13.0 * s, true, [254, 243, 199, fg_a]);
+
+            // Timer & State (right)
+            fonts.draw_text_right(&mut pm, &format_ms(Some(hud.elapsed_ms)), ox + cw - 12.0 * s, oy + 26.0 * s, 18.0 * s, true, [52, 211, 153, fg_a]);
+            fonts.draw_text_right(&mut pm, format_race_state(&hud.race_state, ru), ox + cw - 12.0 * s, oy + 40.0 * s, 9.5 * s, true, [161, 161, 170, fg_a]);
+
+            // Sleek RPM bar
+            let bar_x = ox + 12.0 * s;
+            let bar_y = oy + 48.0 * s;
+            let bar_w = cw - 24.0 * s;
+            let bar_h = 5.0 * s;
+            fill_rounded_rect(&mut pm, bar_x, bar_y, bar_w, bar_h, 2.5 * s, rgba(39, 39, 42, card_a));
+            let rpm_pct = (hud.rpm / hud.rpm_max.max(1000.0)).clamp(0.0, 1.0);
+            if rpm_pct > 0.005 {
+                if let Some(path) = rounded_rect_path(bar_x, bar_y, bar_w * rpm_pct, bar_h, 2.5 * s) {
+                    let mut paint = Paint::default();
+                    paint.anti_alias = true;
+                    if let Some(grad) = LinearGradient::new(
+                        Point::from_xy(bar_x, bar_y),
+                        Point::from_xy(bar_x + bar_w, bar_y),
+                        vec![
+                            GradientStop::new(0.0, rgba(52, 211, 153, fg_a)),
+                            GradientStop::new(0.6, rgba(251, 191, 36, fg_a)),
+                            GradientStop::new(1.0, rgba(239, 68, 68, fg_a)),
+                        ],
+                        SpreadMode::Pad,
+                        Transform::identity(),
+                    ) {
+                        paint.shader = grad;
+                    }
+                    pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+
+            let mut cy = oy + 58.0 * s;
+            if has_judge_badge {
+                let is_dsq = hud.my_status == "dsq";
+                let is_dnf = hud.my_status == "dnf";
+                let (bg, bd, tc) = if is_dsq {
+                    (rgba(220, 38, 38, 170), rgba(248, 113, 113, 240), [255, 255, 255, fg_a])
+                } else {
+                    (rgba(217, 119, 6, 110), rgba(251, 191, 36, 220), [254, 243, 199, fg_a])
+                };
+                let mut parts: Vec<String> = Vec::new();
+                if is_dsq {
+                    parts.push("DSQ".into());
+                } else if is_dnf {
+                    parts.push("DNF".into());
+                }
+                if hud.my_penalty_ms > 0 {
+                    let lbl = if ru { "ШТРАФ" } else { "PENALTY" };
+                    parts.push(format!("{} +{:.1}s", lbl, (hud.my_penalty_ms as f64) / 1000.0));
+                }
+                fill_rounded_rect(&mut pm, bar_x, cy, bar_w, 19.0 * s, 5.0 * s, bg);
+                stroke_rounded_rect(&mut pm, bar_x, cy, bar_w, 19.0 * s, 5.0 * s, bd, 1.0, false);
+                fonts.draw_text_center(&mut pm, &parts.join(" · "), ox + cw * 0.5, cy + 13.5 * s, 10.5 * s, true, tc);
+                cy += 24.0 * s;
+            }
+            if let Some(delta) = hud.ghost_delta_ms.filter(|_| has_ghost) {
+                let faster = delta <= 0;
+                let bg = if faster { rgba(16, 185, 129, 55) } else { rgba(239, 68, 68, 55) };
+                let tc = if faster { [110, 231, 183, fg_a] } else { [252, 165, 165, fg_a] };
+                fill_rounded_rect(&mut pm, bar_x, cy, bar_w, 19.0 * s, 5.0 * s, bg);
+                let txt = format!("GHOST {}{:.3}s", if faster { "-" } else { "+" }, (delta.abs() as f64) / 1000.0);
+                fonts.draw_text_center(&mut pm, &txt, ox + cw * 0.5, cy + 13.5 * s, 10.5 * s, true, tc);
+            }
+            return pm;
+        }
+
         let has_free_bar =
             hud.track_mode.as_deref() == Some("free_dragy") && hud.free_dragy_dist_m > 0.0;
         let has_drag = hud.drag_metrics.is_some();
@@ -565,6 +704,9 @@ mod win_impl {
 
         let top_pad = if edit { 24.0 } else { 0.0 };
         let mut inner_h = 84.0;
+        if has_judge_badge {
+            inner_h += 26.0;
+        }
         if has_ghost {
             inner_h += 28.0;
         }
@@ -590,7 +732,7 @@ mod win_impl {
             draw_edit_chrome(
                 &mut pm,
                 fonts,
-                if ru { "✥ Спидометр" } else { "✥ Speedometer" },
+                if ru { "Спидометр" } else { "Speedometer" },
                 vis,
                 ru,
                 s,
@@ -703,6 +845,32 @@ mod win_impl {
         }
 
         let mut cy = oy + 82.0 * s;
+
+        // Player's own Judge Penalty / DSQ / DNF pill
+        if has_judge_badge {
+            let is_dsq = hud.my_status == "dsq";
+            let is_dnf = hud.my_status == "dnf";
+            let (bg, bd, tc) = if is_dsq {
+                (rgba(220, 38, 38, 170), rgba(248, 113, 113, 240), [255, 255, 255, fg_a])
+            } else {
+                (rgba(217, 119, 6, 110), rgba(251, 191, 36, 220), [254, 243, 199, fg_a])
+            };
+            let mut parts: Vec<String> = Vec::new();
+            if is_dsq {
+                parts.push("DSQ".into());
+            } else if is_dnf {
+                parts.push("DNF".into());
+            }
+            if hud.my_penalty_ms > 0 {
+                let lbl = if ru { "ШТРАФ" } else { "PENALTY" };
+                parts.push(format!("{} +{:.1}s", lbl, (hud.my_penalty_ms as f64) / 1000.0));
+            }
+            let txt = parts.join(" · ");
+            fill_rounded_rect(&mut pm, bar_x, cy, bar_w, 20.0 * s, 6.0 * s, bg);
+            stroke_rounded_rect(&mut pm, bar_x, cy, bar_w, 20.0 * s, 6.0 * s, bd, 1.0, false);
+            fonts.draw_text_center(&mut pm, &txt, ox + cw * 0.5, cy + 14.0 * s, 11.0 * s, true, tc);
+            cy += 26.0 * s;
+        }
 
         // Ghost Delta pill
         if let Some(delta) = hud.ghost_delta_ms.filter(|_| has_ghost) {
@@ -868,7 +1036,7 @@ mod win_impl {
             draw_edit_chrome(
                 &mut pm,
                 fonts,
-                if ru { "✥ Мини-карта" } else { "✥ Mini-Map" },
+                if ru { "Мини-карта" } else { "Mini-Map" },
                 vis,
                 ru,
                 s,
@@ -933,14 +1101,30 @@ mod win_impl {
         let cz_w = (min_z + max_z) * 0.5;
         let pad = 16.0 * s;
         let scale = ((sz - pad * 2.0) as f64) / span;
+        let rotate_map = hud.minimap_rotate && hud.connected_telemetry;
+        let rot_cos = (hud.heading_rad as f64).cos();
+        let rot_sin = (hud.heading_rad as f64).sin();
+
         let to_px = |wx: f64, wz: f64| -> (f32, f32) {
-            (
-                ox + sz * 0.5 + ((wx - cx_w) * scale) as f32,
-                oy + sz * 0.5 + ((wz - cz_w) * scale) as f32,
-            )
+            if rotate_map {
+                let dx = wx - hud.pos_x;
+                let dz = wz - hud.pos_z;
+                // Rotate so truck's forward (-sin(h), -cos(h)) maps to screen UP (0, -1)
+                let rx = dx * rot_cos - dz * rot_sin;
+                let rz = dx * rot_sin + dz * rot_cos;
+                (
+                    ox + sz * 0.5 + (rx * scale) as f32,
+                    oy + sz * 0.5 + (rz * scale) as f32,
+                )
+            } else {
+                (
+                    ox + sz * 0.5 + ((wx - cx_w) * scale) as f32,
+                    oy + sz * 0.5 + ((wz - cz_w) * scale) as f32,
+                )
+            }
         };
 
-        // Track centerline connecting gate centers
+        // Track asphalt road outline (3-pass layered stroke: dark shoulder -> light curb -> asphalt core)
         if hud.map_gates.len() >= 2 {
             let mut pb = PathBuilder::new();
             for (i, g) in hud.map_gates.iter().enumerate() {
@@ -955,14 +1139,22 @@ mod win_impl {
                 pb.close();
             }
             if let Some(path) = pb.finish() {
-                let mut paint = Paint::default();
-                paint.set_color(rgba(113, 113, 122, 160));
-                paint.anti_alias = true;
-                let stroke = Stroke {
-                    width: 2.0 * s,
-                    ..Stroke::default()
-                };
-                pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                let passes = [
+                    (8.5 * s, rgba(24, 24, 30, 235)),
+                    (5.6 * s, rgba(130, 130, 146, 200)),
+                    (3.4 * s, rgba(48, 48, 58, 240)),
+                ];
+                for (w_stroke, col) in passes {
+                    let mut paint = Paint::default();
+                    paint.set_color(col);
+                    paint.anti_alias = true;
+                    let stroke = Stroke {
+                        width: w_stroke,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    };
+                    pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                }
             }
         }
 
@@ -986,31 +1178,48 @@ mod win_impl {
             draw_line(&mut pm, ax, ay, bx, by, col, 2.5 * s);
         }
 
-        // Ghost dot
+        // Ghost dot with soft glow
         if let (Some(gx), Some(gz)) = (hud.ghost_pos_x, hud.ghost_pos_z) {
             if hud.race_state == "racing" || hud.race_state == "running" {
                 let (px, py) = to_px(gx, gz);
-                fill_circle(&mut pm, px, py, 4.0 * s, rgba(192, 132, 252, fg_a));
+                fill_circle(&mut pm, px, py, 6.5 * s, rgba(192, 132, 252, 65));
+                fill_circle(&mut pm, px, py, 3.8 * s, rgba(192, 132, 252, fg_a));
             }
         }
 
-        // Opponents
+        // Opponents with position numbers
         for opp in &hud.standings {
             if Some(&opp.driver_id) == hud.my_driver_id.as_ref() {
                 continue;
             }
             if opp.pos_x != 0.0 || opp.pos_z != 0.0 {
                 let (px, py) = to_px(opp.pos_x, opp.pos_z);
-                fill_circle(&mut pm, px, py, 4.0 * s, rgba(56, 189, 248, fg_a));
+                if px >= ox + 4.0 && px <= ox + sz - 4.0 && py >= oy + 4.0 && py <= oy + sz - 4.0 {
+                    fill_circle(&mut pm, px, py, 6.0 * s, rgba(14, 165, 233, fg_a));
+                    stroke_circle(&mut pm, px, py, 6.0 * s, rgba(9, 9, 11, 220), 1.0 * s);
+                    fonts.draw_text_center(
+                        &mut pm,
+                        &format!("{}", opp.position),
+                        px,
+                        py + 3.2 * s,
+                        8.5 * s,
+                        true,
+                        [9, 9, 11, fg_a],
+                    );
+                }
             }
         }
 
-        // Player directional arrow
+        // Player directional arrow with soft amber glow
         if hud.connected_telemetry {
             let (px, py) = to_px(hud.pos_x, hud.pos_z);
-            let h = hud.heading_rad;
-            let fx = -h.sin();
-            let fz = -h.cos();
+            fill_circle(&mut pm, px, py, 10.5 * s, rgba(251, 191, 36, 55));
+            let (fx, fz) = if rotate_map {
+                (0.0_f32, -1.0_f32)
+            } else {
+                let h = hud.heading_rad;
+                (-h.sin(), -h.cos())
+            };
             let rx = -fz;
             let rz = fx;
             let r = 6.5 * s;
@@ -1026,6 +1235,17 @@ mod win_impl {
                 pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
             }
         }
+
+        // Compass / orientation badge
+        fonts.draw_text(
+            &mut pm,
+            if rotate_map { "HDG" } else { "N" },
+            ox + 7.0 * s,
+            oy + 13.0 * s,
+            8.5 * s,
+            true,
+            [161, 161, 170, 200],
+        );
 
         pm
     }
@@ -1046,7 +1266,7 @@ mod win_impl {
         let mut pm = Pixmap::new(w, h).unwrap();
 
         if edit {
-            draw_edit_chrome(&mut pm, fonts, "✥ Live Timing", vis, ru, s);
+            draw_edit_chrome(&mut pm, fonts, "Live Timing", vis, ru, s);
         }
 
         let ox = if edit { 5.0 * s } else { 0.0 };
@@ -1089,28 +1309,102 @@ mod win_impl {
         } else {
             for (idx, row) in hud.standings.iter().take(8).enumerate() {
                 let ry = oy + 32.0 * s + (idx as f32) * 24.0 * s;
-                fill_rounded_rect(&mut pm, ox + 10.0 * s, ry, cw - 20.0 * s, 20.0 * s, 5.0 * s, rgba(24, 24, 27, card_a));
+                let rx = ox + 10.0 * s;
+                let rw = cw - 20.0 * s;
+                let rh = 20.0 * s;
+                let is_me = Some(&row.driver_id) == hud.my_driver_id.as_ref();
+                let show_fs = row.false_start
+                    && (hud.is_host
+                        || hud.is_judge
+                        || is_me);
+                let is_dsq = matches!(row.status, draggy_core::DriverStatus::Dsq);
+                let is_dnf = matches!(row.status, draggy_core::DriverStatus::Dnf);
+
+                // Row background (highlighted for self!)
+                let row_bg = if is_me {
+                    rgba(245, 158, 11, 44)
+                } else {
+                    rgba(24, 24, 27, card_a)
+                };
+                fill_rounded_rect(&mut pm, rx, ry, rw, rh, 5.0 * s, row_bg);
+                if is_me {
+                    stroke_rounded_rect(&mut pm, rx + 0.5, ry + 0.5, rw - 1.0, rh - 1.0, 5.0 * s, rgba(251, 191, 36, 150), 1.0, false);
+                }
+
+                // Colored vertical left accent strip (P1 gold / P2 silver / P3 bronze / DSQ red / DNF amber / Running emerald)
+                let accent = if is_dsq || show_fs {
+                    rgba(239, 68, 68, fg_a)
+                } else if is_dnf {
+                    rgba(245, 158, 11, fg_a)
+                } else if row.position == 1 {
+                    rgba(251, 191, 36, fg_a)
+                } else if row.position == 2 {
+                    rgba(203, 213, 225, fg_a)
+                } else if row.position == 3 {
+                    rgba(217, 119, 6, fg_a)
+                } else {
+                    rgba(52, 211, 153, fg_a)
+                };
+                fill_rounded_rect(&mut pm, rx, ry + 2.0 * s, 3.0 * s, rh - 4.0 * s, 1.5 * s, accent);
+
                 let pos_col = if row.position == 1 {
                     [251, 191, 36, fg_a]
+                } else if row.position == 2 {
+                    [226, 232, 240, fg_a]
+                } else if row.position == 3 {
+                    [245, 158, 11, fg_a]
                 } else {
                     [161, 161, 170, fg_a]
                 };
-                fonts.draw_text(&mut pm, &format!("{}", row.position), ox + 16.0 * s, ry + 14.0 * s, 11.5 * s, true, pos_col);
-                let name = fonts.truncate_to_width(&row.name, cw - 120.0 * s, 11.5 * s, true);
-                fonts.draw_text(&mut pm, &name, ox + 36.0 * s, ry + 14.0 * s, 11.5 * s, true, [244, 244, 245, fg_a]);
-                let gap = if row.position == 1 {
-                    "LEADER".into()
-                } else if let Some(g) = row.gap_to_leader_ms {
-                    format!("+{}", format_ms(Some(g.unsigned_abs())))
+                fonts.draw_text(&mut pm, &format!("{}", row.position), rx + 7.0 * s, ry + 14.0 * s, 11.5 * s, true, pos_col);
+
+                // Optional PB/best-lap purple dot
+                if row.best_lap_ms.is_some() {
+                    fill_circle(&mut pm, rx + 21.0 * s, ry + 10.0 * s, 2.5 * s, rgba(192, 132, 252, fg_a));
+                }
+
+                let name_x = rx + if row.best_lap_ms.is_some() { 27.0 } else { 23.0 } * s;
+                let name = fonts.truncate_to_width(&row.name, rw - 116.0 * s, 11.5 * s, true);
+                let name_col = if is_me { [254, 243, 199, fg_a] } else { [244, 244, 245, fg_a] };
+                fonts.draw_text(&mut pm, &name, name_x, ry + 14.0 * s, 11.5 * s, true, name_col);
+
+                // Right-side badge or gap
+                if show_fs || is_dsq || is_dnf {
+                    let (badge_txt, badge_bg) = if show_fs {
+                        ("FS!", rgba(220, 38, 38, 235))
+                    } else if is_dsq {
+                        ("DSQ", rgba(220, 38, 38, 225))
+                    } else {
+                        ("DNF", rgba(217, 119, 6, 225))
+                    };
+                    let bw = 34.0 * s;
+                    let bx = rx + rw - bw - 4.0 * s;
+                    fill_rounded_rect(&mut pm, bx, ry + 2.5 * s, bw, 15.0 * s, 4.0 * s, badge_bg);
+                    fonts.draw_text_center(&mut pm, badge_txt, bx + bw * 0.5, ry + 13.5 * s, 9.5 * s, true, [255, 255, 255, fg_a]);
                 } else {
-                    "--".into()
-                };
-                let gap_col = if row.position == 1 {
-                    [252, 211, 77, fg_a]
-                } else {
-                    [212, 212, 216, fg_a]
-                };
-                fonts.draw_text_right(&mut pm, &gap, ox + cw - 16.0 * s, ry + 14.0 * s, 11.0 * s, false, gap_col);
+                    let mut right_edge = rx + rw - 6.0 * s;
+                    if row.penalty_ms > 0 {
+                        let pen_txt = format!("+{}s", (row.penalty_ms as f64 / 1000.0).round() as u64);
+                        let pw = (fonts.measure_width(&pen_txt, 9.0 * s, true) + 8.0 * s).max(24.0 * s);
+                        let px = right_edge - pw;
+                        fill_rounded_rect(&mut pm, px, ry + 3.0 * s, pw, 14.0 * s, 4.0 * s, rgba(217, 119, 6, 185));
+                        fonts.draw_text_center(&mut pm, &pen_txt, px + pw * 0.5, ry + 13.0 * s, 9.0 * s, true, [255, 255, 255, fg_a]);
+                        right_edge = px - 4.0 * s;
+                    }
+                    let gap = if row.position == 1 {
+                        "LEADER".into()
+                    } else if let Some(g) = row.gap_to_leader_ms {
+                        format!("+{}", format_ms(Some(g.unsigned_abs())))
+                    } else {
+                        "--".into()
+                    };
+                    let gap_col = if row.position == 1 {
+                        [252, 211, 77, fg_a]
+                    } else {
+                        [212, 212, 216, fg_a]
+                    };
+                    fonts.draw_text_right(&mut pm, &gap, right_edge, ry + 14.0 * s, 10.5 * s, false, gap_col);
+                }
             }
         }
 
@@ -1138,7 +1432,7 @@ mod win_impl {
             draw_edit_chrome(
                 &mut pm,
                 fonts,
-                if ru { "✥ Светофор" } else { "✥ Lights" },
+                if ru { "Светофор" } else { "Lights" },
                 vis,
                 ru,
                 s,
@@ -1243,7 +1537,7 @@ mod win_impl {
             draw_edit_chrome(
                 &mut pm,
                 fonts,
-                if ru { "✥ ⚡ Скорости" } else { "✥ ⚡ Speed Board" },
+                if ru { "Скорости" } else { "Speed Board" },
                 vis,
                 ru,
                 s,
@@ -1410,6 +1704,142 @@ mod win_impl {
         }
     }
 
+    fn render_announcement(text: &str, kind: &str, progress: f32, fonts: &mut FontBook, s: f32) -> Pixmap {
+        let tw = fonts.measure_width(text, 14.5 * s, true);
+        let pad = 6.0 * s;
+        let card_w = (tw + 76.0 * s).clamp(260.0 * s, 720.0 * s);
+        let card_h = 48.0 * s;
+        let w = (card_w + pad * 2.0).round() as u32;
+        let h = (card_h + pad * 2.0).round() as u32;
+        let mut pm = Pixmap::new(w, h).unwrap();
+
+        let (glow, bg, border, accent, icon_txt, fg) = match kind {
+            "red_flag" => (
+                rgba(239, 68, 68, 70),
+                rgba(69, 10, 10, 244),
+                rgba(248, 113, 113, 255),
+                rgba(239, 68, 68, 255),
+                "!",
+                [255, 255, 255, 255],
+            ),
+            "warn" => (
+                rgba(245, 158, 11, 65),
+                rgba(69, 26, 3, 244),
+                rgba(251, 191, 36, 255),
+                rgba(251, 191, 36, 255),
+                "!",
+                [254, 243, 199, 255],
+            ),
+            _ => (
+                rgba(56, 189, 248, 65),
+                rgba(8, 47, 73, 244),
+                rgba(56, 189, 248, 255),
+                rgba(56, 189, 248, 255),
+                "i",
+                [240, 249, 255, 255],
+            ),
+        };
+
+        // Soft outer glow + dark shadow for contrast over bright sky
+        fill_rounded_rect(&mut pm, 1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 15.0 * s, glow);
+        fill_rounded_rect(&mut pm, pad, pad, card_w, card_h, 12.0 * s, bg);
+        stroke_rounded_rect(&mut pm, pad + 0.5, pad + 0.5, card_w - 1.0, card_h - 1.0, 12.0 * s, border, 1.8, false);
+
+        // Left circular icon badge
+        let icx = pad + 22.0 * s;
+        let icy = pad + 21.0 * s;
+        fill_circle(&mut pm, icx, icy, 11.0 * s, accent);
+        fonts.draw_text_center(&mut pm, icon_txt, icx, icy + 5.0 * s, 13.5 * s, true, [9, 9, 11, 255]);
+
+        // Message text
+        let text_x = pad + 42.0 * s;
+        let clipped = fonts.truncate_to_width(text, card_w - 56.0 * s, 14.5 * s, true);
+        fonts.draw_text(&mut pm, &clipped, text_x, pad + 27.0 * s, 14.5 * s, true, fg);
+
+        // Remaining-time progress bar along the bottom edge
+        let bar_x = pad + 10.0 * s;
+        let bar_y = pad + card_h - 7.0 * s;
+        let bar_w = card_w - 20.0 * s;
+        let bar_h = 3.5 * s;
+        fill_rounded_rect(&mut pm, bar_x, bar_y, bar_w, bar_h, 1.8 * s, rgba(255, 255, 255, 35));
+        let pct = progress.clamp(0.0, 1.0);
+        if pct > 0.01 {
+            fill_rounded_rect(&mut pm, bar_x, bar_y, bar_w * pct, bar_h, 1.8 * s, accent);
+        }
+
+        pm
+    }
+
+    fn render_edit_backdrop(screen_w: i32, screen_h: i32, fonts: &mut FontBook, ru: bool) -> (Pixmap, (i32, i32, i32, i32), (i32, i32, i32, i32)) {
+        let w = screen_w.max(800) as u32;
+        let h = screen_h.max(600) as u32;
+        let mut pm = Pixmap::new(w, h).unwrap();
+
+        // Subtle dark scrim so user immediately sees HUD edit mode is active & captures cursor over game
+        fill_rounded_rect(&mut pm, 0.0, 0.0, w as f32, h as f32, 0.0, rgba(9, 9, 11, 72));
+
+        // Top-center floating control bar
+        let bar_w = 540.0_f32.min(w as f32 - 32.0);
+        let bar_h = 40.0_f32;
+        let bar_x = (w as f32 - bar_w) * 0.5;
+        let bar_y = 14.0_f32;
+
+        fill_rounded_rect(&mut pm, bar_x, bar_y, bar_w, bar_h, 20.0, rgba(9, 9, 11, 242));
+        stroke_rounded_rect(&mut pm, bar_x + 1.0, bar_y + 1.0, bar_w - 2.0, bar_h - 2.0, 20.0, rgba(245, 158, 11, 220), 1.5, false);
+
+        let title = if ru {
+            "Режим расстановки HUD — перетащите виджеты"
+        } else {
+            "HUD Layout Mode — drag widgets to position"
+        };
+        fonts.draw_text(&mut pm, title, bar_x + 16.0, bar_y + 25.0, 12.0, true, [251, 191, 36, 255]);
+
+        // [Reset] button
+        let reset_w = 84.0_f32;
+        let done_w = 104.0_f32;
+        let btn_h = 26.0_f32;
+        let btn_y = bar_y + (bar_h - btn_h) * 0.5;
+        let done_x = bar_x + bar_w - done_w - 8.0;
+        let reset_x = done_x - reset_w - 8.0;
+
+        fill_rounded_rect(&mut pm, reset_x, btn_y, reset_w, btn_h, 13.0, rgba(39, 39, 42, 255));
+        fonts.draw_text_center(
+            &mut pm,
+            if ru { "Сбросить" } else { "Reset" },
+            reset_x + reset_w * 0.5,
+            btn_y + 17.5,
+            11.0,
+            true,
+            [228, 228, 231, 255],
+        );
+
+        // [Done (F9)] button
+        fill_rounded_rect(&mut pm, done_x, btn_y, done_w, btn_h, 13.0, rgba(245, 158, 11, 255));
+        fonts.draw_text_center(
+            &mut pm,
+            if ru { "Готово (F9)" } else { "Done (F9)" },
+            done_x + done_w * 0.5,
+            btn_y + 17.5,
+            11.0,
+            true,
+            [9, 9, 11, 255],
+        );
+
+        let reset_rect = (
+            reset_x.round() as i32,
+            btn_y.round() as i32,
+            (reset_x + reset_w).round() as i32,
+            (btn_y + btn_h).round() as i32,
+        );
+        let done_rect = (
+            done_x.round() as i32,
+            btn_y.round() as i32,
+            (done_x + done_w).round() as i32,
+            (btn_y + btn_h).round() as i32,
+        );
+        (pm, reset_rect, done_rect)
+    }
+
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -1417,6 +1847,37 @@ mod win_impl {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_SETCURSOR => {
+                let is_backdrop = HUD_CTX.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|ctx| ctx.backdrop_hwnd == hwnd)
+                        .unwrap_or(false)
+                });
+                unsafe {
+                    let cur = LoadCursorW(null_mut(), if is_backdrop { IDC_ARROW } else { IDC_SIZEALL });
+                    SetCursor(cur);
+                }
+                1
+            }
+            WM_KEYDOWN => {
+                if wparam as u16 == VK_ESCAPE {
+                    HUD_CTX.with(|cell| {
+                        if let Some(ctx) = cell.borrow().as_ref() {
+                            if let Ok(mut rt) = ctx.runtime.lock() {
+                                if rt.hud.overlay_edit_mode {
+                                    rt.hud.overlay_edit_mode = false;
+                                    let layout_clone = rt.hud.widget_layout.clone();
+                                    crate::persist_widgets_layout_pub(&layout_clone);
+                                    rt.push_hud();
+                                }
+                            }
+                        }
+                    });
+                    return 0;
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
             WM_LBUTTONDOWN => {
                 let lx = (lparam & 0xFFFF) as i16 as i32;
                 let ly = ((lparam >> 16) & 0xFFFF) as i16 as i32;
@@ -1425,6 +1886,28 @@ mod win_impl {
                     let Some(ctx) = borrow.as_mut() else {
                         return;
                     };
+                    // Handle clicks on the fullscreen edit-mode backdrop bar ([Reset] / [Done])
+                    if hwnd == ctx.backdrop_hwnd {
+                        let (rx1, ry1, rx2, ry2) = ctx.backdrop_reset_rect;
+                        let (dx1, dy1, dx2, dy2) = ctx.backdrop_done_rect;
+                        if lx >= rx1 && lx <= rx2 && ly >= ry1 && ly <= ry2 {
+                            if let Ok(mut rt) = ctx.runtime.lock() {
+                                let fresh = crate::default_layout_for_primary_monitor();
+                                crate::persist_widgets_layout_pub(&fresh);
+                                rt.hud.widget_layout = fresh;
+                                rt.log("INFO", "Позиции всех виджетов HUD сброшены по умолчанию");
+                                rt.push_hud();
+                            }
+                        } else if lx >= dx1 && lx <= dx2 && ly >= dy1 && ly <= dy2 {
+                            if let Ok(mut rt) = ctx.runtime.lock() {
+                                rt.hud.overlay_edit_mode = false;
+                                let layout_clone = rt.hud.widget_layout.clone();
+                                crate::persist_widgets_layout_pub(&layout_clone);
+                                rt.push_hud();
+                            }
+                        }
+                        return;
+                    }
                     let Some(&kind) = ctx.hwnd_to_widget.get(&(hwnd as isize)) else {
                         return;
                     };
@@ -1454,6 +1937,11 @@ mod win_impl {
                             (r.x.round() as i32, r.y.round() as i32)
                         })
                         .unwrap_or((0, 0));
+                    let (edit_offset_x, edit_offset_y) = ctx
+                        .widget_edit_offsets
+                        .get(&kind)
+                        .copied()
+                        .unwrap_or((0, 0));
                     ctx.drag = Some(DragState {
                         widget: kind,
                         hwnd,
@@ -1461,6 +1949,8 @@ mod win_impl {
                         start_cursor_y: pt.y,
                         orig_x,
                         orig_y,
+                        edit_offset_x,
+                        edit_offset_y,
                     });
                 });
                 0
@@ -1489,8 +1979,8 @@ mod win_impl {
                         SetWindowPos(
                             hwnd,
                             HWND_TOPMOST,
-                            nx,
-                            ny,
+                            nx - drag.edit_offset_x,
+                            ny - drag.edit_offset_y,
                             0,
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -1607,14 +2097,56 @@ mod win_impl {
             }
         }
 
+        let backdrop_title: Vec<u16> = "DRAGGY HUD Edit Backdrop\0".encode_utf16().collect();
+        let backdrop_hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                class_name.as_ptr(),
+                backdrop_title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1920,
+                1080,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null(),
+            )
+        };
+
         HUD_CTX.with(|cell| {
             *cell.borrow_mut() = Some(HudThreadContext {
                 runtime: runtime.clone(),
                 hwnd_to_widget,
                 widget_sizes: HashMap::new(),
+                widget_edit_offsets: HashMap::new(),
+                backdrop_hwnd,
+                backdrop_reset_rect: (0, 0, 0, 0),
+                backdrop_done_rect: (0, 0, 0, 0),
                 drag: None,
             });
         });
+
+        let announce_title: Vec<u16> = "DRAGGY HUD Announcement\0".encode_utf16().collect();
+        let announce_hwnd = unsafe {
+            CreateWindowExW(
+                ex_base,
+                class_name.as_ptr(),
+                announce_title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                400,
+                48,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null(),
+            )
+        };
+        let mut last_announce_shown = false;
+        let mut last_announce_seq: u64 = 0;
 
         let mut last_edit_mode = false;
         let mut last_shown: HashMap<WidgetKind, bool> = HashMap::new();
@@ -1640,23 +2172,77 @@ mod win_impl {
                 (rt.hud.clone(), rt.overlay_visible)
             };
 
-            // Toggle WS_EX_TRANSPARENT on edit mode change
+            let ru = resolve_ru(&hud.language);
+
+            // Toggle edit-mode backdrop, cursor release, and WS_EX_TRANSPARENT/NOACTIVATE
             if hud.overlay_edit_mode != last_edit_mode {
                 last_edit_mode = hud.overlay_edit_mode;
-                for &hwnd in hwnds.values() {
-                    unsafe {
-                        let ex = GetWindowLongW(hwnd, -20); // GWL_EXSTYLE = -20
-                        let next_ex = if hud.overlay_edit_mode {
-                            ex & !(WS_EX_TRANSPARENT as i32)
-                        } else {
-                            ex | (WS_EX_TRANSPARENT as i32)
-                        };
-                        SetWindowLongW(hwnd, -20, next_ex);
+                if hud.overlay_edit_mode {
+                    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+                    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+                    let (pm, reset_rect, done_rect) = render_edit_backdrop(screen_w, screen_h, &mut fonts, ru);
+                    HUD_CTX.with(|cell| {
+                        if let Some(ctx) = cell.borrow_mut().as_mut() {
+                            ctx.backdrop_reset_rect = reset_rect;
+                            ctx.backdrop_done_rect = done_rect;
+                        }
+                    });
+                    if !backdrop_hwnd.is_null() {
+                        unsafe {
+                            ClipCursor(null());
+                            present_pixmap(backdrop_hwnd, 0, 0, &pm);
+                            ShowWindow(backdrop_hwnd, SW_SHOW);
+                            SetWindowPos(
+                                backdrop_hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOMOVE,
+                            );
+                            SetForegroundWindow(backdrop_hwnd);
+                            SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+                        }
+                    }
+                    for &hwnd in hwnds.values() {
+                        unsafe {
+                            let ex = GetWindowLongW(hwnd, -20);
+                            let next_ex = ex & !((WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as i32);
+                            SetWindowLongW(hwnd, -20, next_ex);
+                            SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                } else {
+                    if !backdrop_hwnd.is_null() {
+                        unsafe {
+                            ShowWindow(backdrop_hwnd, SW_HIDE);
+                        }
+                    }
+                    for &hwnd in hwnds.values() {
+                        unsafe {
+                            let ex = GetWindowLongW(hwnd, -20);
+                            let next_ex = ex | ((WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as i32);
+                            SetWindowLongW(hwnd, -20, next_ex);
+                        }
                     }
                 }
             }
 
-            let ru = resolve_ru(&hud.language);
+            // Keep cursor unclipped while in edit mode in case the game tries to re-clip
+            if hud.overlay_edit_mode {
+                unsafe {
+                    ClipCursor(null());
+                }
+            }
 
             for kind in ALL_WIDGETS {
                 let Some(&hwnd) = hwnds.get(&kind) else {
@@ -1683,15 +2269,30 @@ mod win_impl {
                     WidgetKind::SpeedBoard => render_speed_board(&hud, &mut fonts, ru),
                 };
 
+                let s = hud.hud_scale.clamp(0.7, 1.5);
+                let (edit_off_x, edit_off_y) = if hud.overlay_edit_mode {
+                    let ox = if kind == WidgetKind::Lights {
+                        let base_w = if hud.lights_style == "drag_tree" { 128.0 } else { 216.0 };
+                        ((pm.width() as f32 - base_w * s) * 0.5).round() as i32
+                    } else {
+                        (5.0 * s).round() as i32
+                    };
+                    let oy = (24.0 * s).round() as i32;
+                    (ox, oy)
+                } else {
+                    (0, 0)
+                };
+
                 HUD_CTX.with(|cell| {
                     if let Some(ctx) = cell.borrow_mut().as_mut() {
                         ctx.widget_sizes.insert(kind, (pm.width() as i32, pm.height() as i32));
+                        ctx.widget_edit_offsets.insert(kind, (edit_off_x, edit_off_y));
                     }
                 });
 
                 let rect = widget_rect(&hud.widget_layout, kind);
-                let wx = rect.x.round() as i32;
-                let wy = rect.y.round() as i32;
+                let wx = rect.x.round() as i32 - edit_off_x;
+                let wy = rect.y.round() as i32 - edit_off_y;
 
                 unsafe {
                     present_pixmap(hwnd, wx, wy, &pm);
@@ -1708,6 +2309,47 @@ mod win_impl {
                         );
                         last_shown.insert(kind, true);
                     }
+                }
+            }
+
+            // Judge HUD Announcement banner (top-center, click-through, smooth remaining-time bar)
+            if !announce_hwnd.is_null() {
+                if let Some(ref text) = hud.announcement_text {
+                    if overlay_visible && !hud.overlay_edit_mode {
+                        let s = hud.hud_scale.clamp(0.7, 1.5);
+                        let pm = render_announcement(
+                            text,
+                            &hud.announcement_kind,
+                            hud.announcement_progress,
+                            &mut fonts,
+                            s,
+                        );
+                        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+                        let ax = (screen_w - pm.width() as i32) / 2;
+                        let ay = 86;
+                        unsafe {
+                            present_pixmap(announce_hwnd, ax, ay, &pm);
+                            if !last_announce_shown || hud.announcement_seq != last_announce_seq {
+                                ShowWindow(announce_hwnd, SW_SHOWNOACTIVATE);
+                                SetWindowPos(
+                                    announce_hwnd,
+                                    HWND_TOPMOST,
+                                    ax,
+                                    ay,
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOACTIVATE,
+                                );
+                                last_announce_shown = true;
+                                last_announce_seq = hud.announcement_seq;
+                            }
+                        }
+                    }
+                } else if last_announce_shown {
+                    unsafe {
+                        ShowWindow(announce_hwnd, SW_HIDE);
+                    }
+                    last_announce_shown = false;
                 }
             }
 

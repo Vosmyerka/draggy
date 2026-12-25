@@ -102,6 +102,22 @@ impl DriverRole {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum FalseStartPolicy {
+    #[default]
+    WarnOnly,
+    TimePenalty {
+        seconds: u16,
+    },
+    Dsq,
+    AutoRestart,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DriverInfo {
     pub driver_id: String,
@@ -113,6 +129,20 @@ pub struct DriverInfo {
     pub spectator: bool,
     #[serde(default)]
     pub role: DriverRole,
+    #[serde(default)]
+    pub false_start: bool,
+    #[serde(default)]
+    pub penalty_ms: u64,
+    #[serde(default = "default_true")]
+    pub selected_for_race: bool,
+    #[serde(default)]
+    pub speed_kph: f32,
+    #[serde(default)]
+    pub gear: i32,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub in_start_zone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +168,12 @@ pub struct StandingEntry {
     pub heading_rad: f32,
     #[serde(default)]
     pub gear: i32,
+    #[serde(default)]
+    pub false_start: bool,
+    #[serde(default)]
+    pub penalty_ms: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,6 +214,10 @@ pub struct FinalEntry {
     pub invalid_reasons: Vec<String>,
     #[serde(default)]
     pub trail: Vec<TrailPoint>,
+    #[serde(default)]
+    pub false_start: bool,
+    #[serde(default)]
+    pub penalty_ms: u64,
 }
 
 /// Messages sent from Desktop Client -> Live Timing Server over WebSocket.
@@ -213,6 +253,34 @@ pub enum ClientMsg {
         /// Total delay until green light in milliseconds (typically 5000 ms).
         delay_ms: u32,
     },
+    /// Judge opens rolling start (crossing start line now starts the timer for selected racers).
+    JudgeStartRolling,
+    /// Judge immediately finishes the active race (remaining running drivers marked DNF).
+    JudgeFinishRace,
+    /// Judge manually sets a driver's status (DSQ / DNF / Running).
+    JudgeSetDriverStatus {
+        target_driver_id: String,
+        status: DriverStatus,
+    },
+    /// Judge sets/adds a time penalty in milliseconds for a driver (0 clears penalty).
+    JudgeAddPenalty {
+        target_driver_id: String,
+        penalty_ms: u64,
+    },
+    /// Judge selects which racers participate in the next heat (both Drag and Circuit).
+    JudgeSetSelectedDrivers {
+        driver_ids: Vec<String>,
+    },
+    /// Judge configures false-start policy and auto-DNF timeout after leader finishes.
+    JudgeSetRoomRaceConfig {
+        false_start_policy: FalseStartPolicy,
+        dnf_timeout_sec: u16,
+    },
+    /// Judge broadcasts a quick banner announcement to all participants' HUDs.
+    JudgeAnnounce {
+        text: String,
+        kind: String,
+    },
     HostResetRace,
     HostTransferAdmin {
         target_driver_id: String,
@@ -234,6 +302,10 @@ pub enum ClientMsg {
         heading_rad: f32,
         #[serde(default)]
         gear: i32,
+        #[serde(default)]
+        elapsed_ms: u64,
+        #[serde(default)]
+        in_start_zone: bool,
     },
     /// Sent immediately upon interpolated gate crossing.
     GateCrossed {
@@ -280,6 +352,10 @@ pub enum ServerMsg {
         phase: RoomPhase,
         #[serde(default)]
         has_password: bool,
+        #[serde(default)]
+        false_start_policy: FalseStartPolicy,
+        #[serde(default)]
+        dnf_timeout_sec: u16,
     },
     Kicked {
         reason: String,
@@ -287,6 +363,11 @@ pub enum ServerMsg {
     CountdownStart {
         start_in_ms: u32,
         lights_sequence_ms: [u32; 5],
+    },
+    RollingStartOpen,
+    Announcement {
+        text: String,
+        kind: String,
     },
     RaceReset,
     LiveStandings {
