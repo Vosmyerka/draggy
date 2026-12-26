@@ -9,9 +9,9 @@ use draggy_core::scs_shm::ScsSharedMemorySource;
 use draggy_core::{
     CircuitEngine, CircuitEvent, ClientMsg, DragEngine, DragEvent, DragMetrics, DriverInfo,
     DriverRole, DriverStatus, FalseStartPolicy, FinalEntry, FreeDragyEngine, FreeDragyEvent,
-    GameKind, Gate2D, GateKind, GateSplitRecord, RaceMode, Regulations, RoomPhase, ServerMsg,
-    StandingEntry, StartType, StartZone, TelemetrySnapshot, TelemetrySource, TrackConfig,
-    TrackRecorder, TrailPoint, Vec2,
+    GameKind, Gate2D, GateKind, GateSplitRecord, PROTOCOL_VERSION, RaceMode, Regulations,
+    RoomPhase, ServerMsg, StandingEntry, StartType, StartZone, TelemetrySnapshot, TelemetrySource,
+    TrackConfig, TrackRecorder, TrailPoint, Vec2,
 };
 use draggy_server::ServerHandle;
 use draggy_server::db::Database;
@@ -119,6 +119,12 @@ pub struct AppSettings {
     /// Rotate Mini-Map around truck heading (GPS navigator style) instead of fixed North-up.
     #[serde(default)]
     pub minimap_rotate: bool,
+    /// Show LED shift-lights strip on the Speedometer HUD widget (toggleable).
+    #[serde(default = "default_true")]
+    pub hud_shift_lights: bool,
+    /// Persistent client UUID for preserving Admin/Judge/race state across reconnects.
+    #[serde(default)]
+    pub client_id: String,
 }
 
 impl Default for AppSettings {
@@ -147,6 +153,8 @@ impl Default for AppSettings {
             hud_blur: false,
             hud_compact: false,
             minimap_rotate: false,
+            hud_shift_lights: true,
+            client_id: String::new(),
         }
     }
 }
@@ -269,6 +277,8 @@ pub struct HudSnapshot {
     pub current_lap: u16,
     pub total_laps: u16,
     pub best_lap_ms: Option<u64>,
+    pub theoretical_best_ms: Option<u64>,
+    pub best_sectors_ms: Vec<Option<u64>>,
     pub last_sector_ms: Option<u64>,
     pub last_delta_ms: Option<i64>,
     pub last_sector_pb: bool,
@@ -308,6 +318,7 @@ pub struct HudSnapshot {
     pub hud_blur: bool,
     pub hud_compact: bool,
     pub minimap_rotate: bool,
+    pub hud_shift_lights: bool,
     pub auto_hide_hud: bool,
     pub game_window_focused: bool,
     pub sound_enabled: bool,
@@ -320,9 +331,11 @@ pub struct HudSnapshot {
     pub ghost_delta_ms: Option<i64>,
     pub ghost_pos_x: Option<f64>,
     pub ghost_pos_z: Option<f64>,
+    pub custom_ghost_label: Option<String>,
     pub free_dragy_target_m: f64,
     pub free_dragy_dist_m: f64,
     pub p2p_invite_code: Option<String>,
+    pub ws_reconnecting: bool,
     pub false_start_policy: FalseStartPolicy,
     pub dnf_timeout_sec: u16,
     pub my_selected_for_race: bool,
@@ -357,6 +370,8 @@ impl Default for HudSnapshot {
             current_lap: 0,
             total_laps: 1,
             best_lap_ms: None,
+            theoretical_best_ms: None,
+            best_sectors_ms: Vec::new(),
             last_sector_ms: None,
             last_delta_ms: None,
             last_sector_pb: false,
@@ -395,6 +410,7 @@ impl Default for HudSnapshot {
             hud_blur: false,
             hud_compact: false,
             minimap_rotate: false,
+            hud_shift_lights: true,
             auto_hide_hud: false,
             game_window_focused: true,
             sound_enabled: true,
@@ -406,9 +422,11 @@ impl Default for HudSnapshot {
             ghost_delta_ms: None,
             ghost_pos_x: None,
             ghost_pos_z: None,
+            custom_ghost_label: None,
             free_dragy_target_m: 402.336,
             free_dragy_dist_m: 0.0,
             p2p_invite_code: None,
+            ws_reconnecting: false,
             false_start_policy: FalseStartPolicy::WarnOnly,
             dnf_timeout_sec: 0,
             my_selected_for_race: true,
@@ -475,6 +493,7 @@ pub struct ClientRuntime {
     pub overlay_visible: bool,
     pub logs: VecDeque<String>,
     pub local_driver_name: String,
+    pub client_id: String,
     pub local_invalid_reasons: Vec<String>,
     pub discord_webhook: String,
     pub hotkey_hud_code: String,
@@ -515,6 +534,7 @@ impl ClientRuntime {
             overlay_visible: true,
             logs: VecDeque::with_capacity(400),
             local_driver_name: "Racer".into(),
+            client_id: String::new(),
             local_invalid_reasons: Vec::new(),
             discord_webhook: String::new(),
             hotkey_hud_code: "F9".into(),
@@ -579,13 +599,68 @@ impl ClientRuntime {
             }
         };
         if should_push {
+            let rpm_pct = ((snap.rpm / snap.rpm_max.max(1000.0)).clamp(0.0, 1.0) * 100.0).round() as u8;
+            let throttle_pct = (snap.throttle.clamp(0.0, 1.0) * 100.0).round() as u8;
+            let brake_pct = (snap.brake.clamp(0.0, 1.0) * 100.0).round() as u8;
             self.current_trail.push(TrailPoint {
                 x: snap.pos_x,
                 z: snap.pos_z,
                 speed_kph: snap.speed_kph().max(0.0),
                 gear: snap.gear,
+                rpm_pct,
+                throttle_pct,
+                brake_pct,
             });
         }
+    }
+
+    /// Load any historical run's trail (self or rival) as the active Ghost trace!
+    pub fn set_custom_ghost(
+        &mut self,
+        track_key: String,
+        trail: &[TrailPoint],
+        total_ms: u64,
+        label: String,
+    ) -> Result<(), String> {
+        if trail.len() < 2 || total_ms == 0 {
+            return Err("У выбранного заезда недостаточно точек маршрута для Призрака".into());
+        }
+        // Compute cumulative distance along trail and interpolate elapsed_ms proportionally by segment time (dist / speed)
+        let mut cum_dist = Vec::with_capacity(trail.len());
+        let mut cum_weight = Vec::with_capacity(trail.len());
+        let mut d = 0.0_f64;
+        let mut w = 0.0_f64;
+        cum_dist.push(0.0);
+        cum_weight.push(0.0);
+        for i in 1..trail.len() {
+            let seg = ((trail[i].x - trail[i - 1].x).powi(2) + (trail[i].z - trail[i - 1].z).powi(2)).sqrt();
+            let avg_mps = (((trail[i].speed_kph + trail[i - 1].speed_kph) * 0.5) / 3.6).max(2.0) as f64;
+            d += seg;
+            w += seg / avg_mps;
+            cum_dist.push(d);
+            cum_weight.push(w);
+        }
+        let total_w = w.max(1e-6);
+        let samples: Vec<GhostSample> = trail
+            .iter()
+            .enumerate()
+            .map(|(i, p)| GhostSample {
+                dist_m: cum_dist[i],
+                elapsed_ms: ((cum_weight[i] / total_w) * (total_ms as f64)).round() as u64,
+                x: p.x,
+                z: p.z,
+            })
+            .collect();
+        self.best_ghost_traces.insert(
+            track_key,
+            SavedGhostTrace {
+                best_ms: total_ms,
+                samples,
+            },
+        );
+        self.hud.custom_ghost_label = Some(label);
+        self.persist_saved_ghosts();
+        Ok(())
     }
 
     pub fn active_ghost_key(&self) -> String {
@@ -697,6 +772,7 @@ impl ClientRuntime {
                     samples: trace,
                 },
             );
+            self.hud.custom_ghost_label = None;
             self.persist_saved_ghosts();
         }
     }
@@ -725,6 +801,8 @@ impl ClientRuntime {
         self.hud.total_laps = 1;
         self.hud.drag_metrics = None;
         self.hud.best_lap_ms = None;
+        self.hud.theoretical_best_ms = None;
+        self.hud.best_sectors_ms.clear();
         self.hud.last_sector_ms = None;
         self.hud.last_delta_ms = None;
         self.hud.ghost_delta_ms = None;
@@ -763,6 +841,9 @@ impl ClientRuntime {
     }
 
     pub fn set_track(&mut self, track: TrackConfig) {
+        if self.active_track.as_ref().map(|t| t.id.as_str()) != Some(track.id.as_str()) {
+            self.hud.custom_ghost_label = None;
+        }
         self.hud.track_name = Some(track.name.clone());
         self.hud.track_mode = Some(match track.mode {
             RaceMode::Drag => "drag".into(),
@@ -771,6 +852,8 @@ impl ClientRuntime {
         self.hud.total_laps = track.laps;
         self.hud.drag_metrics = None;
         self.hud.best_lap_ms = None;
+        self.hud.theoretical_best_ms = None;
+        self.hud.best_sectors_ms.clear();
         self.hud.last_sector_ms = None;
         self.hud.last_delta_ms = None;
         self.hud.false_start = false;
@@ -1206,6 +1289,9 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     z: snap.pos_z,
                                                     speed_kph: snap.speed_kph().max(0.0),
                                                     gear: snap.gear,
+                                                    rpm_pct: ((snap.rpm / snap.rpm_max.max(1000.0)).clamp(0.0, 1.0) * 100.0).round() as u8,
+                                                    throttle_pct: (snap.throttle.clamp(0.0, 1.0) * 100.0).round() as u8,
+                                                    brake_pct: (snap.brake.clamp(0.0, 1.0) * 100.0).round() as u8,
                                                 });
                                                 if !valid {
                                                     let reasons = if rt.local_invalid_reasons.is_empty() {
@@ -1293,6 +1379,15 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                     rt.hud.elapsed_ms = eng.current_lap_elapsed_ms(snap.t_mono_ns);
                                     rt.hud.current_lap = eng.current_lap();
                                     rt.hud.best_lap_ms = eng.best_lap_ms();
+                                    let sectors = eng.best_sectors_ms();
+                                    rt.hud.best_sectors_ms = sectors.to_vec();
+                                    rt.hud.theoretical_best_ms = if !sectors.is_empty()
+                                        && sectors.iter().all(|s| s.is_some())
+                                    {
+                                        Some(sectors.iter().filter_map(|s| *s).sum())
+                                    } else {
+                                        None
+                                    };
                                     if matches!(eng.state(), draggy_core::CircuitState::Racing) {
                                         should_record_trail = true;
                                         should_update_ghost = true;
@@ -1380,6 +1475,9 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     z: snap.pos_z,
                                                     speed_kph: snap.speed_kph().max(0.0),
                                                     gear: snap.gear,
+                                                    rpm_pct: ((snap.rpm / snap.rpm_max.max(1000.0)).clamp(0.0, 1.0) * 100.0).round() as u8,
+                                                    throttle_pct: (snap.throttle.clamp(0.0, 1.0) * 100.0).round() as u8,
+                                                    brake_pct: (snap.brake.clamp(0.0, 1.0) * 100.0).round() as u8,
                                                 });
                                                 if !valid {
                                                     let reasons = if rt.local_invalid_reasons.is_empty() {
@@ -1525,6 +1623,9 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     z: snap.pos_z,
                                                     speed_kph: snap.speed_kph().max(0.0),
                                                     gear: snap.gear,
+                                                    rpm_pct: ((snap.rpm / snap.rpm_max.max(1000.0)).clamp(0.0, 1.0) * 100.0).round() as u8,
+                                                    throttle_pct: (snap.throttle.clamp(0.0, 1.0) * 100.0).round() as u8,
+                                                    brake_pct: (snap.brake.clamp(0.0, 1.0) * 100.0).round() as u8,
                                                 });
                                                 let entry = FinalEntry {
                                                     position: 1,
@@ -1643,7 +1744,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
         .expect("spawn telemetry thread");
 }
 
-/// Spawn WebSocket client task connected to a DRAGGY Live Timing server.
+/// Spawn WebSocket client task connected to a DRAGGY Live Timing server with automatic reconnect.
 pub async fn connect_ws_room(
     runtime: Arc<Mutex<ClientRuntime>>,
     server_url: String,
@@ -1657,83 +1758,151 @@ pub async fn connect_ws_room(
         .await
         .map_err(|e| format!("Не удалось подключиться к {}: {}", server_url, e))?;
 
-    let (mut ws_tx, mut ws_rx) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ClientMsg>();
 
-    // Send initial Ping (for RTT compensation) + JoinRoom
-    let t_ms = {
+    let (t_ms, client_id) = {
         let mut rt = runtime.lock().unwrap();
         rt.hud.kicked_message = None;
+        rt.hud.ws_reconnecting = false;
+        rt.hud.my_driver_id = None;
         rt.hud.my_role = role.as_str().into();
         rt.hud.spectator_mode = role.is_non_racer();
-        rt.epoch.elapsed().as_millis() as u64
+        let cid = if rt.client_id.trim().is_empty() {
+            None
+        } else {
+            Some(rt.client_id.clone())
+        };
+        (rt.epoch.elapsed().as_millis() as u64, cid)
+    };
+    let join_msg = ClientMsg::JoinRoom {
+        room_code: room_code.clone(),
+        driver_name: driver_name.clone(),
+        truck_label: truck_label.clone(),
+        password: password.clone(),
+        role,
+        client_id: client_id.clone(),
+        protocol_version: PROTOCOL_VERSION,
     };
     let _ = out_tx.send(ClientMsg::Ping { client_t_ms: t_ms });
-    let _ = out_tx.send(ClientMsg::JoinRoom {
-        room_code: room_code.clone(),
-        driver_name,
-        truck_label,
-        password,
-        role,
-    });
+    let _ = out_tx.send(join_msg.clone());
 
     let rt_clone = runtime.clone();
+    let reconnect_url = server_url.clone();
     let handle = tokio::spawn(async move {
-        let mut ping_interval = tokio::time::interval(Duration::from_secs(5));
-        loop {
-            tokio::select! {
-                _ = ping_interval.tick() => {
-                    let t_ms = { rt_clone.lock().unwrap().epoch.elapsed().as_millis() as u64 };
-                    if let Ok(json) = serde_json::to_string(&ClientMsg::Ping { client_t_ms: t_ms }) {
-                        if ws_tx.send(Message::Text(json.into())).await.is_err() {
-                            break;
-                        }
+        let mut current_stream = Some(ws_stream);
+        let mut backoff_secs = 1u64;
+
+        'reconnect: loop {
+            let mut is_reconnect = false;
+            let stream = match current_stream.take() {
+                Some(s) => s,
+                None => {
+                    is_reconnect = true;
+                    {
+                        let mut rt = rt_clone.lock().unwrap();
+                        rt.hud.ws_reconnecting = true;
+                        rt.log(
+                            "WARN",
+                            format!("Связь с сервером потеряна — переподключение через {}с...", backoff_secs),
+                        );
+                        rt.push_hud();
                     }
-                }
-                Some(msg) = out_rx.recv() => {
-                    if let Ok(json) = serde_json::to_string(&msg) {
-                        if ws_tx.send(Message::Text(json.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                }
-                maybe_in = ws_rx.next() => {
-                    let Some(Ok(msg)) = maybe_in else { break; };
-                    if let Message::Text(text) = msg {
-                        match serde_json::from_str::<ServerMsg>(&text) {
-                            Err(e) => {
-                                let preview: String = text.chars().take(180).collect();
-                                if let Ok(mut rt) = rt_clone.lock() {
-                                    rt.log(
-                                        "WARN",
-                                        format!(
-                                            "Неизвестный формат сообщения от сервера: {} | {}",
-                                            e, preview
-                                        ),
-                                    );
-                                }
-                            }
-                            Ok(srv_msg) => {
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    backoff_secs = (backoff_secs * 2).min(5);
+                    match tokio_tungstenite::connect_async(&reconnect_url).await {
+                        Ok((s, _)) => {
                             let mut rt = rt_clone.lock().unwrap();
-                            match srv_msg {
-                                ServerMsg::Pong { client_t_ms, .. } => {
-                                    let now_ms = rt.epoch.elapsed().as_millis() as u64;
-                                    rt.hud.rtt_ms = now_ms.saturating_sub(client_t_ms);
-                                }
-                                ServerMsg::Welcome { driver_id, is_host } => {
-                                    rt.hud.my_driver_id = Some(driver_id);
-                                    rt.hud.is_host = is_host;
-                                    // Sync spectator mode if already toggled before joining
-                                    if rt.hud.spectator_mode {
-                                        rt.send_ws(ClientMsg::SetSpectator { spectator: true });
+                            rt.hud.ws_reconnecting = false;
+                            rt.log("INFO", "Соединение с комнатой восстановлено!");
+                            rt.push_hud();
+                            backoff_secs = 1;
+                            s
+                        }
+                        Err(_) => continue 'reconnect,
+                    }
+                }
+            };
+
+            let (mut ws_tx, mut ws_rx) = stream.split();
+            if is_reconnect {
+                // Drain stale Progress messages queued while disconnected before sending fresh JoinRoom
+                while out_rx.try_recv().is_ok() {}
+                let t = rt_clone.lock().unwrap().epoch.elapsed().as_millis() as u64;
+                if let Ok(pj) = serde_json::to_string(&ClientMsg::Ping { client_t_ms: t }) {
+                    let _ = ws_tx.send(Message::Text(pj.into())).await;
+                }
+                if let Ok(jj) = serde_json::to_string(&join_msg) {
+                    let _ = ws_tx.send(Message::Text(jj.into())).await;
+                }
+            }
+
+            let mut ping_interval = tokio::time::interval(Duration::from_secs(5));
+            let mut kicked = false;
+            loop {
+                tokio::select! {
+                    _ = ping_interval.tick() => {
+                        let t_ms = { rt_clone.lock().unwrap().epoch.elapsed().as_millis() as u64 };
+                        if let Ok(json) = serde_json::to_string(&ClientMsg::Ping { client_t_ms: t_ms }) {
+                            if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(msg) = out_rx.recv() => {
+                        if let Ok(json) = serde_json::to_string(&msg) {
+                            if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    maybe_in = ws_rx.next() => {
+                        let Some(Ok(msg)) = maybe_in else { break; };
+                        if let Message::Text(text) = msg {
+                            match serde_json::from_str::<ServerMsg>(&text) {
+                                Err(e) => {
+                                    let preview: String = text.chars().take(180).collect();
+                                    if let Ok(mut rt) = rt_clone.lock() {
+                                        rt.log(
+                                            "WARN",
+                                            format!(
+                                                "Неизвестный формат сообщения от сервера: {} | {}",
+                                                e, preview
+                                            ),
+                                        );
                                     }
-                                    // If host already selected a track before creating the room, push it immediately
-                                    if is_host {
-                                        if let Some(t) = rt.active_track.clone() {
-                                            rt.send_ws(ClientMsg::HostSetTrack { track: t });
+                                }
+                                Ok(srv_msg) => {
+                                let mut rt = rt_clone.lock().unwrap();
+                                match srv_msg {
+                                    ServerMsg::Pong { client_t_ms, .. } => {
+                                        let now_ms = rt.epoch.elapsed().as_millis() as u64;
+                                        rt.hud.rtt_ms = now_ms.saturating_sub(client_t_ms);
+                                    }
+                                    ServerMsg::Welcome { driver_id, is_host, protocol_version } => {
+                                        rt.hud.my_driver_id = Some(driver_id);
+                                        rt.hud.is_host = is_host;
+                                        rt.hud.ws_reconnecting = false;
+                                        if protocol_version != PROTOCOL_VERSION {
+                                            let warn = format!(
+                                                "Версия сервера (v{}) отличается от клиента (v{}) — обновите draggy-server!",
+                                                protocol_version, PROTOCOL_VERSION
+                                            );
+                                            rt.log("WARN", &warn);
+                                            rt.hud.server_error_msg = Some(warn);
+                                            rt.hud.server_error_seq += 1;
                                         }
+                                        // Sync spectator mode if already toggled before joining
+                                        if rt.hud.spectator_mode {
+                                            rt.send_ws(ClientMsg::SetSpectator { spectator: true });
+                                        }
+                                        // If host already selected a track before creating the room, push it immediately
+                                        if is_host {
+                                            if let Some(t) = rt.active_track.clone() {
+                                                rt.send_ws(ClientMsg::HostSetTrack { track: t });
+                                            }
+                                        }
+                                        rt.push_hud();
                                     }
-                                }
                                 ServerMsg::RoomState {
                                     room_code,
                                     host_id,
@@ -1815,6 +1984,7 @@ pub async fn connect_ws_room(
                                     rt.hud.kicked_message = Some(reason);
                                     rt.ws_out_tx = None;
                                     rt.push_hud();
+                                    kicked = true;
                                     break;
                                 }
                                 ServerMsg::CountdownStart { start_in_ms, lights_sequence_ms } => {
@@ -1884,6 +2054,9 @@ pub async fn connect_ws_room(
                                                                 z: e.pos_z,
                                                                 speed_kph: e.speed_kph.max(0.0),
                                                                 gear: e.gear,
+                                                                rpm_pct: 0,
+                                                                throttle_pct: 0,
+                                                                brake_pct: 0,
                                                             });
                                                         }
                                                 }
@@ -1962,11 +2135,15 @@ pub async fn connect_ws_room(
                                     rt.hud.server_error_seq += 1;
                                     rt.push_hud();
                                 }
+                                }
                             }
                             }
                         }
                     }
                 }
+            }
+            if kicked {
+                break 'reconnect;
             }
         }
     });

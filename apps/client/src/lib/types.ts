@@ -130,6 +130,9 @@ export interface TrailPoint {
   z: number;
   speed_kph: number;
   gear?: number;
+  rpm_pct?: number;
+  throttle_pct?: number;
+  brake_pct?: number;
 }
 
 export interface FinalEntry {
@@ -198,6 +201,8 @@ export interface AppSettings {
   hud_blur?: boolean;
   hud_compact?: boolean;
   minimap_rotate?: boolean;
+  hud_shift_lights?: boolean;
+  client_id?: string;
   auto_hide_hud: boolean;
   sound_enabled: boolean;
   sound_volume: number;
@@ -249,6 +254,8 @@ export interface HudSnapshot {
   current_lap: number;
   total_laps: number;
   best_lap_ms?: number | null;
+  theoretical_best_ms?: number | null;
+  best_sectors_ms?: Array<number | null>;
   last_sector_ms?: number | null;
   last_delta_ms?: number | null;
   last_sector_pb: boolean;
@@ -291,6 +298,7 @@ export interface HudSnapshot {
   hud_blur?: boolean;
   hud_compact?: boolean;
   minimap_rotate?: boolean;
+  hud_shift_lights?: boolean;
   auto_hide_hud: boolean;
   game_window_focused: boolean;
   sound_enabled: boolean;
@@ -302,15 +310,18 @@ export interface HudSnapshot {
   ghost_delta_ms?: number | null;
   ghost_pos_x?: number | null;
   ghost_pos_z?: number | null;
+  custom_ghost_label?: string | null;
   free_dragy_target_m?: number;
   free_dragy_dist_m?: number;
   p2p_invite_code?: string | null;
+  ws_reconnecting?: boolean;
   false_start_policy?: FalseStartPolicy;
   dnf_timeout_sec?: number;
   my_selected_for_race?: boolean;
   announcement_text?: string | null;
   announcement_kind?: string;
   announcement_seq?: number;
+  announcement_progress?: number;
   server_error_msg?: string | null;
   server_error_seq?: number;
 }

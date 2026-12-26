@@ -18,6 +18,8 @@ pub struct RoomState {
     pub phase: RoomPhase,
     pub drivers: HashMap<String, DriverLiveState>,
     pub direct_senders: HashMap<String, mpsc::UnboundedSender<String>>,
+    /// Grace-period map (`driver_id -> disconnect_unix_ms`) so brief disconnects preserve role & race state.
+    pub disconnected_at_ms: HashMap<String, u64>,
     pub tick: u64,
     pub race_epoch: u64,
     pub false_start_policy: FalseStartPolicy,
@@ -38,6 +40,7 @@ impl RoomState {
             phase: RoomPhase::Lobby,
             drivers: HashMap::new(),
             direct_senders: HashMap::new(),
+            disconnected_at_ms: HashMap::new(),
             tick: 0,
             race_epoch: 0,
             false_start_policy: FalseStartPolicy::WarnOnly,

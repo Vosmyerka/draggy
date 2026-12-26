@@ -96,12 +96,43 @@ const OBS_HTML: &str = r#"<!doctype html>
   .sb-bar-fill { height: 100%; border-radius: 3px; background: linear-gradient(90deg, #0ea5e9, #34d399, #fbbf24); transition: width 120ms linear; }
   .sb-empty { font-size: 12px; color: #71717a; text-align: center; padding: 10px 4px; }
 
-  /* Start Lights */
+  /* Start Lights (F1 & Drag Tree) */
   .lights { display: flex; align-items: center; gap: 10px; padding: 12px 18px; }
   .lamp { width: 28px; height: 28px; border-radius: 50%; background: #27272a; border: 2px solid #3f3f46; }
   .lamp.red { background: #ef4444; border-color: #fca5a5; box-shadow: 0 0 18px #ef4444; }
+  .lamp.amber { background: #fbbf24; border-color: #fde68a; box-shadow: 0 0 16px #fbbf24; }
   .lamp.green { background: #10b981; border-color: #6ee7b7; box-shadow: 0 0 18px #10b981; }
+  .tree { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 16px; }
+  .tree-stage { font-size: 10px; font-weight: 800; letter-spacing: 0.14em; color: #fcd34d; }
+  .tree-row { display: flex; gap: 14px; }
+  .tree .lamp { width: 22px; height: 22px; }
   .foul { margin-top: 6px; text-align: center; background: #dc2626; color: #fff; font-weight: 900; font-size: 12px; padding: 3px 10px; border-radius: 8px; }
+  .st-row { border-left: 3px solid #34d399; }
+  .st-row.p1 { border-left-color: #fbbf24; }
+  .st-row.p2 { border-left-color: #cbd5e1; }
+  .st-row.p3 { border-left-color: #d97706; }
+  .st-row.dsq { border-left-color: #ef4444; }
+  .st-row.dnf { border-left-color: #f59e0b; }
+  .st-badge { font-size: 10px; font-weight: 900; padding: 1px 6px; border-radius: 5px; color: #fff; margin-left: 4px; }
+  .st-badge.red { background: #dc2626; }
+  .st-badge.amber { background: #d97706; }
+  /* Judge Announcement Banner */
+  .announce-wrap {
+    position: absolute; top: 82px; left: 50%; transform: translateX(-50%);
+    min-width: 340px; max-width: 760px; padding: 12px 20px 16px;
+    border-radius: 14px; font-size: 17px; font-weight: 900;
+    display: flex; align-items: center; gap: 12px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.55); overflow: hidden;
+  }
+  .announce-wrap.info { background: rgba(8,47,73,0.95); border: 2px solid #38bdf8; color: #f0f9ff; }
+  .announce-wrap.warn { background: rgba(69,26,3,0.95); border: 2px solid #fbbf24; color: #fef3c7; }
+  .announce-wrap.red_flag { background: rgba(69,10,10,0.95); border: 2px solid #f87171; color: #ffffff; }
+  .announce-ico {
+    width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-size: 15px; font-weight: 900; color: #09090b; flex-shrink: 0;
+  }
+  .announce-bar { position: absolute; left: 10px; right: 10px; bottom: 5px; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.18); overflow: hidden; }
+  .announce-bar-fill { height: 100%; transition: width 80ms linear; }
 
   /* Drag Metrics Card */
   .drag-card { width: 300px; padding: 12px 14px; }
@@ -156,13 +187,27 @@ function renderWidget(w, h, lang) {
 
   if (w.kind === 'lights') {
     if (!(h.lights_active > 0 || h.false_start)) return '';
+    const foul = h.false_start ? `<div class="foul">${lang === 'ru' ? 'ФАЛЬСТАРТ!' : 'FALSE START!'}</div>` : '';
+    if (h.lights_style === 'drag_tree') {
+      const s1 = h.lights_active !== 6 && h.lights_active >= 1;
+      const s2 = h.lights_active !== 6 && h.lights_active >= 3;
+      const s3 = h.lights_active !== 6 && h.lights_active >= 5;
+      const grn = h.lights_active === 6 && !h.false_start;
+      const red = Boolean(h.false_start);
+      return `<div class="card tree">
+        <div class="tree-stage">STAGE</div>
+        <div class="tree-row"><div class="lamp ${s1?'amber':''}"></div><div class="lamp ${s1?'amber':''}"></div></div>
+        <div class="tree-row"><div class="lamp ${s2?'amber':''}"></div><div class="lamp ${s2?'amber':''}"></div></div>
+        <div class="tree-row"><div class="lamp ${s3?'amber':''}"></div><div class="lamp ${s3?'amber':''}"></div></div>
+        <div class="tree-row"><div class="lamp ${grn?'green':''}"></div><div class="lamp ${red?'red':''}"></div></div>
+      </div>${foul}`;
+    }
     const lamps = [0,1,2,3,4].map(idx => {
       let cls = 'lamp';
       if (h.lights_active === 6) cls = 'lamp green';
       else if (idx < h.lights_active) cls = 'lamp red';
       return `<div class="${cls}"></div>`;
     }).join('');
-    const foul = h.false_start ? `<div class="foul">${lang === 'ru' ? 'ФАЛЬСТАРТ!' : 'FALSE START!'}</div>` : '';
     return `<div class="card lights">${lamps}</div>${foul}`;
   }
 
@@ -171,10 +216,19 @@ function renderWidget(w, h, lang) {
     const title = esc((h.track_name || 'DRAGGY LIVE') + (h.room_code ? ' · ' + h.room_code : ''));
     const body = rows.length > 0
       ? rows.map(r => {
-          const gap = r.position === 1
-            ? (lang === 'ru' ? 'ЛИДЕР' : 'LEADER')
-            : (r.gap_to_leader_ms != null ? `+${(r.gap_to_leader_ms/1000).toFixed(2)}s` : `L${r.lap}`);
-          return `<div class="st-row"><span><span class="pos ${r.position===1?'p1':''}">P${r.position}</span>${esc(r.name)}</span><span style="color:#a1a1aa">${gap}</span></div>`;
+          const stLow = String(r.status || '').toLowerCase();
+          const rowCls = stLow === 'dsq' ? 'dsq' : stLow === 'dnf' ? 'dnf' : r.position === 1 ? 'p1' : r.position === 2 ? 'p2' : r.position === 3 ? 'p3' : '';
+          let rightHtml = '';
+          if (stLow === 'dsq') rightHtml = '<span class="st-badge red">DSQ</span>';
+          else if (stLow === 'dnf') rightHtml = '<span class="st-badge amber">DNF</span>';
+          else {
+            const pen = (r.penalty_ms || 0) > 0 ? `<span class="st-badge amber">+${Math.round(r.penalty_ms/1000)}s</span>` : '';
+            const gap = r.position === 1
+              ? (lang === 'ru' ? 'ЛИДЕР' : 'LEADER')
+              : (r.gap_to_leader_ms != null ? `+${(r.gap_to_leader_ms/1000).toFixed(2)}s` : `L${r.lap}`);
+            rightHtml = `<span style="color:${r.position===1?'#fcd34d':'#a1a1aa'}">${gap}</span>${pen}`;
+          }
+          return `<div class="st-row ${rowCls}"><span><span class="pos ${r.position===1?'p1':''}">P${r.position}</span>${esc(r.name)}</span><span>${rightHtml}</span></div>`;
         }).join('')
       : `<div class="sb-empty">${lang === 'ru' ? 'Ожидание участников...' : 'Waiting for racers...'}</div>`;
     return `<div class="card standings"><div class="hdr"><span>${title}</span><span>${lang === 'ru' ? 'КРУГ' : 'LAP'} ${h.current_lap || 1}/${h.total_laps || 1}</span></div>${body}</div>`;
@@ -293,7 +347,20 @@ async function poll() {
         return `<div class="w-box" style="left:${Math.round(w.x)}px;top:${Math.round(w.y)}px;transform:scale(${sc});opacity:${opacity}">${inner}</div>`;
       })
       .join('');
-    stage.innerHTML = html;
+    const announceHtml = h.announcement_text
+      ? (() => {
+          const k = h.announcement_kind === 'red_flag' ? 'red_flag' : h.announcement_kind === 'warn' ? 'warn' : 'info';
+          const accent = k === 'red_flag' ? '#ef4444' : k === 'warn' ? '#fbbf24' : '#38bdf8';
+          const ico = k === 'info' ? 'i' : '!';
+          const pct = Math.max(0, Math.min(100, (h.announcement_progress ?? 1) * 100));
+          return `<div class="announce-wrap ${k}">
+            <div class="announce-ico" style="background:${accent}">${ico}</div>
+            <div>${esc(h.announcement_text)}</div>
+            <div class="announce-bar"><div class="announce-bar-fill" style="width:${pct.toFixed(1)}%;background:${accent}"></div></div>
+          </div>`;
+        })()
+      : '';
+    stage.innerHTML = html + announceHtml;
   } catch (_) {}
 }
 setInterval(poll, 80);

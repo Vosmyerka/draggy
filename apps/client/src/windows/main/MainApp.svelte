@@ -194,6 +194,7 @@
   let hudBlur = $state(false);
   let hudCompact = $state(false);
   let minimapRotate = $state(false);
+  let hudShiftLights = $state(true);
   let autoHideHud = $state(false);
   let soundEnabled = $state(true);
   let soundVolume = $state(0.7);
@@ -383,6 +384,13 @@
   let canOpenJudgeAdminMenu = $derived(connectedRoom && Boolean(hud?.is_host || hud?.is_judge));
   let anyFalseStart = $derived((hud?.drivers ?? []).some((d) => d.false_start));
 
+  // Prevent blank screen if user leaves room or loses Admin/Judge role while on the Judge tab
+  $effect(() => {
+    if (section === 'judge' && !canOpenJudgeAdminMenu) {
+      section = 'mode';
+    }
+  });
+
   async function refreshLogs() {
     try {
       logs = await invoke<string[]>('get_logs');
@@ -473,6 +481,7 @@
       hudBlur = saved.hud_blur ?? false;
       hudCompact = saved.hud_compact ?? false;
       minimapRotate = saved.minimap_rotate ?? false;
+      hudShiftLights = saved.hud_shift_lights ?? true;
       autoHideHud = saved.auto_hide_hud ?? false;
       soundEnabled = saved.sound_enabled ?? true;
       soundVolume = saved.sound_volume ?? 0.7;
@@ -597,6 +606,7 @@
           hud_blur: hudBlur,
           hud_compact: hudCompact,
           minimap_rotate: minimapRotate,
+          hud_shift_lights: hudShiftLights,
         },
       });
       statusMsg = tr(lang, 'Настройки сохранены', 'Settings saved');
@@ -1273,6 +1283,63 @@
     await invoke('save_widget_layout', { layout: next });
   }
 
+  async function loadRunAsGhost(trackId: string, label: string, trail: import('../../lib/types').TrailPoint[], totalMs: number) {
+    errorMsg = null;
+    try {
+      await invoke('set_custom_ghost', { trackId, trail, totalMs, label });
+      statusMsg = tr(lang, `Призрак (Ghost) установлен: ${label}`, `Custom Ghost loaded: ${label}`);
+    } catch (e) {
+      errorMsg = String(e);
+    }
+  }
+
+  async function applyHudProfile(profile: 'drag' | 'circuit' | 'stream') {
+    if (!hud?.widget_layout) return;
+    const next: HudWidgetLayout = {
+      speedometer: { ...hud.widget_layout.speedometer },
+      minimap: { ...hud.widget_layout.minimap },
+      standings: { ...hud.widget_layout.standings },
+      lights: { ...hud.widget_layout.lights },
+      speed_board: hud.widget_layout.speed_board
+        ? { ...hud.widget_layout.speed_board }
+        : { x: 24, y: 280, visible: false },
+    };
+    if (profile === 'drag') {
+      hudCompact = false;
+      hudShiftLights = true;
+      lightsStyle = 'drag_tree';
+      next.speedometer.visible = true;
+      next.lights.visible = true;
+      next.minimap.visible = false;
+      next.standings.visible = true;
+      next.speed_board.visible = false;
+    } else if (profile === 'circuit') {
+      hudCompact = true;
+      hudShiftLights = true;
+      minimapRotate = true;
+      lightsStyle = 'f1';
+      next.speedometer.visible = true;
+      next.lights.visible = true;
+      next.minimap.visible = true;
+      next.standings.visible = true;
+      next.speed_board.visible = false;
+    } else {
+      hudCompact = true;
+      next.speedometer.visible = true;
+      next.lights.visible = true;
+      next.minimap.visible = true;
+      next.standings.visible = true;
+      next.speed_board.visible = true;
+    }
+    await invoke('save_widget_layout', { layout: next });
+    await saveAppSettings();
+    statusMsg = tr(
+      lang,
+      `Применён профиль HUD: ${profile === 'drag' ? 'Драг' : profile === 'circuit' ? 'Кольцо' : 'Стрим'}`,
+      `Applied HUD profile: ${profile}`,
+    );
+  }
+
   async function resetHudPositions() {
     await invoke('reset_widget_layout');
     statusMsg = tr(lang, 'Позиции виджетов HUD сброшены', 'HUD widget positions reset');
@@ -1413,6 +1480,11 @@
           {hud?.track_name ?? tr(lang, 'Трасса не выбрана', 'No track selected')}
         </button>
         {#if connectedRoom}
+          {#if hud?.ws_reconnecting}
+            <span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold animate-pulse">
+              🔄 {tr(lang, 'Переподключение...', 'Reconnecting...')}
+            </span>
+          {/if}
           <button
             onclick={() => (section = 'mode')}
             class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer font-mono"
@@ -2586,7 +2658,17 @@
                   Ghost {hud.ghost_delta_ms <= 0 ? '-' : '+'}{(Math.abs(hud.ghost_delta_ms) / 1000).toFixed(3)}s
                 </div>
               {:else}
-                <div class="text-[11px] text-zinc-500">Best: {formatMs(hud?.best_lap_ms)}</div>
+                <div class="text-[11px] text-zinc-500">
+                  Best: {formatMs(hud?.best_lap_ms)}
+                  {#if hud?.theoretical_best_ms != null}
+                    <span class="text-purple-400 ml-1">· {tr(lang, 'Идеал:', 'Ideal:')} {formatMs(hud.theoretical_best_ms)}</span>
+                  {/if}
+                </div>
+              {/if}
+              {#if hud?.custom_ghost_label}
+                <div class="text-[10px] text-purple-300 truncate mt-0.5" title={hud.custom_ghost_label}>
+                  👻 {hud.custom_ghost_label}
+                </div>
               {/if}
             </div>
             <div class="flex justify-center">
@@ -3116,6 +3198,21 @@
                             >
                               📊 {tr(lang, 'Статистика', 'Stats')}
                             </button>
+                            {#if r.trail && r.trail.length >= 2 && (r.total_ms ?? r.best_lap_ms)}
+                              <button
+                                onclick={() =>
+                                  loadRunAsGhost(
+                                    rec.track_id,
+                                    `${r.name} · ${formatMs(r.total_ms ?? r.best_lap_ms)}`,
+                                    r.trail!,
+                                    (r.total_ms ?? r.best_lap_ms)!,
+                                  )}
+                                class="px-2 py-0.5 rounded bg-purple-500/15 border border-purple-500/35 text-purple-200 hover:bg-purple-500/30 text-[11px] cursor-pointer"
+                                title={tr(lang, 'Загрузить этот заезд как активного Призрака (Ghost) на трассе', 'Load this run as active Ghost on track')}
+                              >
+                                👻 {tr(lang, 'Призрак', 'Ghost')}
+                              </button>
+                            {/if}
                             <button
                               onclick={() =>
                                 compareRunWithPb({
@@ -3273,6 +3370,35 @@
             </label>
             <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
               <div>
+                <div class="font-semibold text-zinc-200">{tr(lang, 'Светодиодная полоса переключения (Shift Lights)', 'LED Shift Lights Strip')}</div>
+                <div class="text-[11px] text-zinc-400">{tr(lang, '12 светодиодов (зелёный → жёлтый → красный) с миганием у отсечки', '12 LED segments (green → amber → red) with redline flash')}</div>
+              </div>
+              <input
+                type="checkbox"
+                bind:checked={hudShiftLights}
+                onchange={() => saveAppSettings()}
+                class="w-4 h-4 accent-amber-500"
+              />
+            </label>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800">
+              <div>
+                <div class="font-semibold text-zinc-200">{tr(lang, 'Быстрые профили HUD', 'Quick HUD Profiles')}</div>
+                <div class="text-[11px] text-zinc-400">{tr(lang, 'Переключение набора виджетов, стиля светофора и режима спидометра в 1 клик', 'Switch widget set, lights style & speedometer mode in 1 click')}</div>
+              </div>
+              <div class="flex gap-1.5">
+                <button onclick={() => applyHudProfile('drag')} class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/35 text-amber-300 font-bold cursor-pointer">
+                  🔥 {tr(lang, 'Драг', 'Drag')}
+                </button>
+                <button onclick={() => applyHudProfile('circuit')} class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/35 text-sky-300 font-bold cursor-pointer">
+                  🏁 {tr(lang, 'Кольцо', 'Circuit')}
+                </button>
+                <button onclick={() => applyHudProfile('stream')} class="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/30 border border-purple-500/35 text-purple-300 font-bold cursor-pointer">
+                  🎥 {tr(lang, 'Стрим', 'Stream')}
+                </button>
+              </div>
+            </div>
+            <label class="flex items-center justify-between pt-2 border-t border-zinc-800 cursor-pointer">
+              <div>
                 <div class="font-semibold text-zinc-200">{tr(lang, 'Вращать мини-карту по курсу (Навигатор)', 'Rotate Mini-Map by Heading (GPS Style)')}</div>
                 <div class="text-[11px] text-zinc-400">{tr(lang, 'Стрелка машины всегда направлена вверх, карта вращается вокруг вас', 'Vehicle arrow always points up while the track rotates around you')}</div>
               </div>
@@ -3301,6 +3427,7 @@
             {hudScale}
             {hudOpacity}
             {hudCompact}
+            {hudShiftLights}
             {minimapRotate}
             {lightsStyle}
             {speedUnit}

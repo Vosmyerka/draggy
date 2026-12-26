@@ -31,6 +31,9 @@
     dist: number;
     speed: number;
     gear: number;
+    rpmPct: number;
+    throttlePct: number;
+    brakePct: number;
   }
 
   interface GearShiftMarker {
@@ -54,7 +57,14 @@
       if (i > 0) {
         d += Math.hypot(trail[i].x - trail[i - 1].x, trail[i].z - trail[i - 1].z);
       }
-      out.push({ dist: d, speed: conv(trail[i].speed_kph), gear: trail[i].gear ?? 0 });
+      out.push({
+        dist: d,
+        speed: conv(trail[i].speed_kph),
+        gear: trail[i].gear ?? 0,
+        rpmPct: trail[i].rpm_pct ?? 0,
+        throttlePct: trail[i].throttle_pct ?? 0,
+        brakePct: trail[i].brake_pct ?? 0,
+      });
     }
     return out;
   }
@@ -137,11 +147,18 @@
       dist,
       speed: p0.speed + (p1.speed - p0.speed) * t,
       gear: t < 0.5 ? p0.gear : p1.gear,
+      rpmPct: p0.rpmPct + (p1.rpmPct - p0.rpmPct) * t,
+      throttlePct: p0.throttlePct + (p1.throttlePct - p0.throttlePct) * t,
+      brakePct: p0.brakePct + (p1.brakePct - p0.brakePct) * t,
     };
   }
 
   const sdA = $derived(buildSpeedDist(runA.entry.trail ?? []));
   const sdB = $derived(runB ? buildSpeedDist(runB.entry.trail ?? []) : []);
+  const hasPedalsOrRpm = $derived(
+    sdA.some((p) => p.rpmPct > 0 || p.throttlePct > 0 || p.brakePct > 0) ||
+      sdB.some((p) => p.rpmPct > 0 || p.throttlePct > 0 || p.brakePct > 0),
+  );
   const shiftsA = $derived(extractGearShifts(sdA));
   const shiftsB = $derived(extractGearShifts(sdB));
   const gearStatsA = $derived(computeGearStats(sdA));
@@ -200,6 +217,16 @@
     if (pts.length < 2) return '';
     return pts
       .map((p, i) => `${i === 0 ? 'M' : 'L'}${distToX(p.dist).toFixed(1)},${speedToY(p.speed).toFixed(1)}`)
+      .join(' ');
+  }
+
+  function toPctPath(pts: SpeedDistPoint[], pick: (p: SpeedDistPoint) => number, h: number): string {
+    if (pts.length < 2) return '';
+    return pts
+      .map((p, i) => {
+        const y = 8 + (h - 16) * (1 - Math.max(0, Math.min(100, pick(p))) / 100);
+        return `${i === 0 ? 'M' : 'L'}${distToX(p.dist).toFixed(1)},${y.toFixed(1)}`;
+      })
       .join(' ');
   }
 
@@ -778,12 +805,12 @@
               <span class="text-zinc-300">{Math.round(hoverDist)}{tr(lang, 'м', 'm')}</span>
               {#if hoverA}
                 <span class="text-amber-300">
-                  {isCompare ? 'A: ' : ''}{hoverA.speed.toFixed(1)} {unit}{hoverA.gear > 0 ? ` · G${hoverA.gear}` : ''}
+                  {isCompare ? 'A: ' : ''}{hoverA.speed.toFixed(1)} {unit}{hoverA.gear > 0 ? ` · G${hoverA.gear}` : ''}{hoverA.rpmPct > 0 ? ` · ${Math.round(hoverA.rpmPct)}%RPM` : ''}{hoverA.throttlePct > 0 || hoverA.brakePct > 0 ? ` · T${Math.round(hoverA.throttlePct)}% B${Math.round(hoverA.brakePct)}%` : ''}
                 </span>
               {/if}
               {#if hoverB}
                 <span class="text-sky-300">
-                  B: {hoverB.speed.toFixed(1)} {unit}{hoverB.gear > 0 ? ` · G${hoverB.gear}` : ''}
+                  B: {hoverB.speed.toFixed(1)} {unit}{hoverB.gear > 0 ? ` · G${hoverB.gear}` : ''}{hoverB.rpmPct > 0 ? ` · ${Math.round(hoverB.rpmPct)}%RPM` : ''}
                 </span>
               {/if}
               {#if hoverA && hoverB}
@@ -799,6 +826,53 @@
             </span>
           {/if}
         </div>
+
+        <!-- Synchronized Throttle / Brake / RPM Telemetry Strip -->
+        {#if hasPedalsOrRpm}
+          <div class="pt-1.5 border-t border-zinc-800/80 space-y-1">
+            <div class="flex items-center justify-between text-[9px] font-mono text-zinc-500">
+              <span>{tr(lang, 'ПЕДАЛИ И ОБОРОТЫ (0–100%)', 'PEDALS & RPM (0–100%)')}</span>
+              <span class="flex items-center gap-2">
+                <span class="text-emerald-400">■ {tr(lang, 'Газ', 'Throttle')}</span>
+                <span class="text-red-400">■ {tr(lang, 'Тормоз', 'Brake')}</span>
+                <span class="text-amber-400">■ RPM</span>
+              </span>
+            </div>
+            <svg viewBox="0 0 {CW} 84" class="w-full h-auto select-none">
+              <defs>
+                <clipPath id="pedal-chart-clip">
+                  <rect x={CPAD_L} y="4" width={PLOT_W} height="76" />
+                </clipPath>
+              </defs>
+              {#each [0, 50, 100] as pct}
+                <line
+                  x1={CPAD_L}
+                  y1={8 + 68 * (1 - pct / 100)}
+                  x2={CW - CPAD_R}
+                  y2={8 + 68 * (1 - pct / 100)}
+                  stroke="rgba(255,255,255,0.05)"
+                />
+                <text x={CPAD_L - 6} y={11 + 68 * (1 - pct / 100)} fill="#71717a" font-size="8" text-anchor="end" font-family="monospace">
+                  {pct}%
+                </text>
+              {/each}
+              <g clip-path="url(#pedal-chart-clip)">
+                {#if sdA.length >= 2}
+                  <path d={toPctPath(sdA, (p) => p.throttlePct, 84)} fill="none" stroke="#34d399" stroke-width="1.8" />
+                  <path d={toPctPath(sdA, (p) => p.brakePct, 84)} fill="none" stroke="#ef4444" stroke-width="1.8" />
+                  <path d={toPctPath(sdA, (p) => p.rpmPct, 84)} fill="none" stroke="#fbbf24" stroke-width="1.3" stroke-opacity="0.75" />
+                {/if}
+                {#if isCompare && sdB.length >= 2}
+                  <path d={toPctPath(sdB, (p) => p.throttlePct, 84)} fill="none" stroke="#34d399" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.75" />
+                  <path d={toPctPath(sdB, (p) => p.brakePct, 84)} fill="none" stroke="#ef4444" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.75" />
+                {/if}
+                {#if hoverDist != null && hoverDist >= viewStart && hoverDist <= viewEnd}
+                  <line x1={distToX(hoverDist)} y1="4" x2={distToX(hoverDist)} y2="80" stroke="rgba(255,255,255,0.35)" stroke-width="1" />
+                {/if}
+              </g>
+            </svg>
+          </div>
+        {/if}
       {/if}
     </div>
 

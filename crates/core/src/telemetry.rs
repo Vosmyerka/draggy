@@ -34,6 +34,12 @@ pub struct TelemetrySnapshot {
     pub rpm: f32,
     pub rpm_max: f32,
     pub gear: i32,
+    /// Normalized throttle pedal input in [0.0, 1.0].
+    #[serde(default)]
+    pub throttle: f32,
+    /// Normalized brake pedal input in [0.0, 1.0].
+    #[serde(default)]
+    pub brake: f32,
     /// FNV-1a 64-bit hash of `truck_brand_id + truck_id` for zero-alloc truck-swap detection.
     pub truck_id_hash: u64,
     pub trailer_attached: bool,

@@ -267,4 +267,42 @@ mod tests {
         assert_eq!(entries[1].gap_to_leader_ms, Some(1_250));
         assert_eq!(entries[1].interval_ms, Some(1_250));
     }
+
+    #[test]
+    fn penalties_dsq_dnf_and_heat_selection_work_correctly() {
+        let mut p1 = DriverLiveState::new("1".into(), "Alice".into(), "Viper".into());
+        p1.reset_for_race();
+        p1.status = DriverStatus::Finished;
+        p1.total_ms = Some(12_000);
+        p1.penalty_ms = 5_000; // +5s penalty -> 17_000 effective!
+        p1.false_start = true;
+
+        let mut p2 = DriverLiveState::new("2".into(), "Bob".into(), "Mustang".into());
+        p2.reset_for_race();
+        p2.status = DriverStatus::Finished;
+        p2.total_ms = Some(14_000);
+
+        let mut p3 = DriverLiveState::new("3".into(), "Charlie".into(), "Kenworth".into());
+        p3.reset_for_race();
+        p3.status = DriverStatus::Dsq;
+
+        let mut p4 = DriverLiveState::new("4".into(), "Bench".into(), "Peterbilt".into());
+        p4.selected_for_race = false; // Not selected for this heat
+        p4.reset_for_race();
+
+        let entries = compute_standings(&[&p1, &p2, &p3, &p4]);
+        assert_eq!(entries.len(), 3, "unselected racer must be excluded");
+        assert_eq!(entries[0].name, "Bob");
+        assert_eq!(entries[1].name, "Alice");
+        assert!(entries[1].false_start);
+        assert_eq!(entries[1].penalty_ms, 5_000);
+        assert_eq!(entries[1].gap_to_leader_ms, Some(3_000));
+        assert_eq!(entries[2].name, "Charlie");
+        assert_eq!(entries[2].status, DriverStatus::Dsq);
+
+        let finals = compute_final_results(&[&p1, &p2, &p3, &p4]);
+        assert_eq!(finals[0].total_ms, Some(14_000));
+        assert_eq!(finals[1].total_ms, Some(17_000));
+        assert!(finals[1].false_start);
+    }
 }

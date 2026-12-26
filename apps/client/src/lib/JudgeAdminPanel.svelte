@@ -10,6 +10,7 @@
     type TrackConfig,
   } from './types';
   import { tr, type Lang } from './i18n';
+  import TournamentPanel from './TournamentPanel.svelte';
 
   let {
     hud,
@@ -35,6 +36,7 @@
   let dnfTimeoutSec = $state(0);
   let selectedTrackId = $state('');
   let confirmKickId = $state<string | null>(null);
+  let panelTab = $state<'control' | 'tournament'>('control');
   let lastServerPolicyKey = '';
   let lastServerDnf = -1;
 
@@ -247,6 +249,48 @@
     if (!found) return;
     await onSelectTrack(found);
   }
+
+  async function applyRegulationPreset(preset: 'free' | 'trailer20t' | 'strict') {
+    const regulations =
+      preset === 'free'
+        ? {
+            require_trailer: false,
+            min_cargo_mass_kg: null,
+            max_cargo_mass_kg: null,
+            max_damage_pct: 100.0,
+            allow_f7_repair: true,
+            teleport_threshold_m: 150.0,
+          }
+        : preset === 'trailer20t'
+          ? {
+              require_trailer: true,
+              min_cargo_mass_kg: 20000,
+              max_cargo_mass_kg: null,
+              max_damage_pct: 25.0,
+              allow_f7_repair: false,
+              teleport_threshold_m: 80.0,
+            }
+          : {
+              require_trailer: false,
+              min_cargo_mass_kg: null,
+              max_cargo_mass_kg: null,
+              max_damage_pct: 10.0,
+              allow_f7_repair: false,
+              teleport_threshold_m: 60.0,
+            };
+    try {
+      await invoke('host_update_regulations', { regulations });
+      onStatus(
+        preset === 'free'
+          ? tr(lang, 'Регламент: Свободный (без ограничений)', 'Regulations: Free (no restrictions)')
+          : preset === 'trailer20t'
+            ? tr(lang, 'Регламент: С прицепом 20т+, без F7', 'Regulations: Trailer 20t+, no F7')
+            : tr(lang, 'Регламент: Строгий (урон <10%, без F7)', 'Regulations: Strict (damage <10%, no F7)'),
+      );
+    } catch (e) {
+      onError(String(e));
+    }
+  }
 </script>
 
 <div class="max-w-5xl space-y-5">
@@ -280,12 +324,36 @@
     </div>
   </div>
 
+  <!-- Sub-tab Switcher: Race Control vs Tournament/Championship -->
+  <div class="flex flex-wrap items-center gap-2 text-xs">
+    <button
+      onclick={() => (panelTab = 'control')}
+      class="px-3.5 py-2 rounded-xl font-bold cursor-pointer {panelTab === 'control'
+        ? 'bg-purple-500 text-zinc-950'
+        : 'bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white'}"
+    >
+      ⚖️ {tr(lang, 'Управление заездом и участники', 'Race Control & Users')}
+    </button>
+    <button
+      onclick={() => (panelTab = 'tournament')}
+      class="px-3.5 py-2 rounded-xl font-bold cursor-pointer {panelTab === 'tournament'
+        ? 'bg-amber-500 text-zinc-950'
+        : 'bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white'}"
+    >
+      🏆 {tr(lang, 'Турнирная сетка / Чемпионат', 'Bracket / Championship')}
+    </button>
+  </div>
+
   <!-- Server Error Banner (e.g. if connected to an outdated VPS draggy-server) -->
   {#if hud.server_error_msg}
     <div class="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs">
       ⚠️ <strong>{tr(lang, 'Ответ сервера:', 'Server response:')}</strong> {hud.server_error_msg}
     </div>
   {/if}
+
+  {#if panelTab === 'tournament'}
+    <TournamentPanel {hud} {lang} {onStatus} {onError} />
+  {:else}
 
   <!-- False Start Alert Banner (visible ONLY to Admin & Judge here) -->
   {#if falseStartDrivers.length > 0}
@@ -691,6 +759,30 @@
       {/if}
     </div>
 
+    {#if isAdmin && hud.track_name}
+      <div class="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-[11px]">
+        <span class="text-zinc-400 font-bold mr-1">📋 {tr(lang, 'Регламент комнаты:', 'Room Regulations:')}</span>
+        <button
+          onclick={() => applyRegulationPreset('free')}
+          class="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+        >
+          🟢 {tr(lang, 'Свободный', 'Free')}
+        </button>
+        <button
+          onclick={() => applyRegulationPreset('trailer20t')}
+          class="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-sky-300 cursor-pointer"
+        >
+          🚛 {tr(lang, 'Прицеп 20т+ (без F7)', 'Trailer 20t+ (No F7)')}
+        </button>
+        <button
+          onclick={() => applyRegulationPreset('strict')}
+          class="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/30 border border-red-500/30 text-red-300 cursor-pointer"
+        >
+          🔒 {tr(lang, 'Строгий (урон <10%, без F7)', 'Strict (Dmg <10%, No F7)')}
+        </button>
+      </div>
+    {/if}
+
     <div class="space-y-1.5">
       {#each hud.drivers as d}
         {@const effRole: DriverRole = d.role ?? (d.spectator ? 'spectator' : 'racer')}
@@ -776,4 +868,5 @@
       {/each}
     </div>
   </section>
+  {/if}
 </div>

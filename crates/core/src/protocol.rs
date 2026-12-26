@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::track::TrackConfig;
 
+/// Current multiplayer WebSocket protocol version for client/server compatibility checks.
+pub const PROTOCOL_VERSION: u16 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomPhase {
@@ -196,6 +199,12 @@ pub struct TrailPoint {
     pub speed_kph: f32,
     #[serde(default)]
     pub gear: i32,
+    #[serde(default)]
+    pub rpm_pct: u8,
+    #[serde(default)]
+    pub throttle_pct: u8,
+    #[serde(default)]
+    pub brake_pct: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -235,6 +244,10 @@ pub enum ClientMsg {
         password: Option<String>,
         #[serde(default)]
         role: DriverRole,
+        #[serde(default)]
+        client_id: Option<String>,
+        #[serde(default)]
+        protocol_version: u16,
     },
     SetReady {
         ready: bool,
@@ -343,6 +356,8 @@ pub enum ServerMsg {
     Welcome {
         driver_id: String,
         is_host: bool,
+        #[serde(default)]
+        protocol_version: u16,
     },
     RoomState {
         room_code: String,

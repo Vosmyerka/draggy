@@ -5,7 +5,8 @@ use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use draggy_core::{
-    ClientMsg, DriverRole, DriverStatus, FalseStartPolicy, RoomPhase, ServerMsg, ViolationKind,
+    ClientMsg, DriverRole, DriverStatus, FalseStartPolicy, PROTOCOL_VERSION, RoomPhase, ServerMsg,
+    ViolationKind,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::RwLock;
@@ -23,7 +24,7 @@ pub async fn ws_handler(
 }
 
 async fn handle_socket(socket: WebSocket, state: AppState) {
-    let driver_id = Uuid::new_v4().to_string();
+    let mut driver_id = Uuid::new_v4().to_string();
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     let (direct_tx, mut direct_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -84,10 +85,22 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         });
                     }
 
-                    ClientMsg::JoinRoom { room_code, driver_name, truck_label, password, role } => {
+                    ClientMsg::JoinRoom {
+                        room_code,
+                        driver_name,
+                        truck_label,
+                        password,
+                        role,
+                        client_id,
+                        protocol_version: _,
+                    } => {
                         let clean_pw = password
                             .map(|p| p.trim().to_string())
                             .filter(|p| !p.is_empty());
+
+                        if let Some(cid) = client_id.map(|s| s.trim().to_string()).filter(|s| s.len() >= 8 && s.len() <= 64) {
+                            driver_id = cid;
+                        }
 
                         let room = state.get_or_create_room(&room_code, &driver_id).await;
                         let is_host;
@@ -109,26 +122,35 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             // Leave previous room if any (only after password check passed!)
                             drop(r);
                             if let Some(prev_room) = current_room.take() {
-                                leave_room(&prev_room, &driver_id).await;
+                                leave_room(&prev_room, &driver_id, false).await;
                             }
 
                             let mut r = room.write().await;
                             is_host = r.host_id == driver_id;
-                            // Only room creator/admin can join directly as Judge; regular users clamp Judge -> Spectator
-                            let effective_role = if !is_host && role == DriverRole::Judge {
-                                DriverRole::Spectator
+                            r.disconnected_at_ms.remove(&driver_id);
+
+                            if let Some(existing) = r.drivers.get_mut(&driver_id) {
+                                // Reconnected within grace period: preserve role, status, race progress & trail!
+                                existing.name = driver_name;
+                                existing.truck_label = truck_label;
                             } else {
-                                role
-                            };
-                            let mut live = DriverLiveState::new(driver_id.clone(), driver_name, truck_label);
-                            live.role = effective_role;
-                            live.spectator = effective_role.is_non_racer();
-                            r.drivers.insert(driver_id.clone(), live);
+                                // Only room creator/admin can join directly as Judge; regular users clamp Judge -> Spectator
+                                let effective_role = if !is_host && role == DriverRole::Judge {
+                                    DriverRole::Spectator
+                                } else {
+                                    role
+                                };
+                                let mut live = DriverLiveState::new(driver_id.clone(), driver_name, truck_label);
+                                live.role = effective_role;
+                                live.spectator = effective_role.is_non_racer();
+                                r.drivers.insert(driver_id.clone(), live);
+                            }
                             r.direct_senders.insert(driver_id.clone(), direct_tx.clone());
                             room_rx = Some(r.tx.subscribe());
                             send_direct(&direct_tx, &ServerMsg::Welcome {
                                 driver_id: driver_id.clone(),
                                 is_host,
+                                protocol_version: PROTOCOL_VERSION,
                             });
                             let snapshot = r.room_state_msg();
                             r.broadcast(&snapshot);
@@ -565,6 +587,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                                     z: pos_z,
                                                     speed_kph: speed_kph.max(0.0),
                                                     gear,
+                                                    rpm_pct: 0,
+                                                    throttle_pct: 0,
+                                                    brake_pct: 0,
                                                 });
                                             }
                                         }
@@ -771,21 +796,51 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     }
 
     if let Some(room) = current_room {
-        leave_room(&room, &driver_id).await;
+        leave_room(&room, &driver_id, true).await;
     }
 }
 
-async fn leave_room(room: &Arc<RwLock<RoomState>>, driver_id: &str) {
+async fn leave_room(room: &Arc<RwLock<RoomState>>, driver_id: &str, allow_grace: bool) {
     let mut r = room.write().await;
-    r.drivers.remove(driver_id);
     r.direct_senders.remove(driver_id);
+
+    // If race is active or driver may reconnect shortly, keep their DriverLiveState for 60s
+    let has_other_connected = !r.direct_senders.is_empty();
+    if allow_grace && has_other_connected && r.drivers.contains_key(driver_id) {
+        let ts = now_unix_ms();
+        r.disconnected_at_ms.insert(driver_id.to_string(), ts);
+        let room_clone = room.clone();
+        let did = driver_id.to_string();
+        drop(r);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let mut r = room_clone.write().await;
+            if r.disconnected_at_ms.get(&did) == Some(&ts) {
+                r.disconnected_at_ms.remove(&did);
+                r.drivers.remove(&did);
+                if r.host_id == did {
+                    if let Some(next_host) = r.direct_senders.keys().next().cloned() {
+                        r.host_id = next_host;
+                    }
+                }
+                let snapshot = r.room_state_msg();
+                r.broadcast(&snapshot);
+                r.broadcast_standings();
+            }
+        });
+        return;
+    }
+
+    r.disconnected_at_ms.remove(driver_id);
+    r.drivers.remove(driver_id);
     if r.host_id == driver_id {
-        if let Some(next_host) = r.drivers.keys().next().cloned() {
+        if let Some(next_host) = r.direct_senders.keys().next().cloned() {
             r.host_id = next_host;
         }
     }
     let snapshot = r.room_state_msg();
     r.broadcast(&snapshot);
+    r.broadcast_standings();
 }
 
 fn send_direct(tx: &tokio::sync::mpsc::UnboundedSender<String>, msg: &ServerMsg) {

@@ -30,6 +30,10 @@ mod offsets {
     pub const CARGO_MASS: usize = 748;
     pub const SPEED: usize = 948;
     pub const ENGINE_RPM: usize = 952;
+    pub const USER_THROTTLE: usize = 960;
+    pub const USER_BRAKE: usize = 964;
+    pub const GAME_THROTTLE: usize = 976;
+    pub const GAME_BRAKE: usize = 980;
     pub const WEAR_ENGINE: usize = 1036;
     pub const WEAR_TRANSMISSION: usize = 1040;
     pub const WEAR_CABIN: usize = 1044;
@@ -140,6 +144,12 @@ pub fn parse_scs_buffer(buf: &[u8], t_mono_ns: u64) -> Result<TelemetrySnapshot,
         let cargo_mass_kg = read_f32(ptr, offsets::CARGO_MASS);
         let speed_mps = read_f32(ptr, offsets::SPEED);
         let rpm = read_f32(ptr, offsets::ENGINE_RPM);
+        let throttle = read_f32(ptr, offsets::GAME_THROTTLE)
+            .max(read_f32(ptr, offsets::USER_THROTTLE))
+            .clamp(0.0, 1.0);
+        let brake = read_f32(ptr, offsets::GAME_BRAKE)
+            .max(read_f32(ptr, offsets::USER_BRAKE))
+            .clamp(0.0, 1.0);
 
         let wear_max = read_f32(ptr, offsets::WEAR_ENGINE)
             .max(read_f32(ptr, offsets::WEAR_TRANSMISSION))
@@ -184,6 +194,8 @@ pub fn parse_scs_buffer(buf: &[u8], t_mono_ns: u64) -> Result<TelemetrySnapshot,
             rpm,
             rpm_max,
             gear,
+            throttle,
+            brake,
             truck_id_hash,
             trailer_attached,
             cargo_mass_kg,

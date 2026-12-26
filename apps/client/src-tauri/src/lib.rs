@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use draggy_core::{
     ClientMsg, DriverRole, DriverStatus, FalseStartPolicy, GameId, GameKind, Gate2D, GateKind,
-    RaceMode, Regulations, StartType, StartZone, TrackConfig, TrackRecorder,
+    RaceMode, Regulations, StartType, StartZone, TrackConfig, TrackRecorder, TrailPoint,
 };
 use draggy_server::db::{Database, RaceHistoryRecord};
 use draggy_server::{ServerConfig, start_server};
@@ -343,8 +343,14 @@ fn register_user_hotkeys(
 fn save_settings(
     app: AppHandle,
     state: State<'_, AppStateWrapper>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> AppSettings {
+    if settings.client_id.trim().len() < 8 {
+        let existing = state.0.lock().unwrap().client_id.clone();
+        if existing.len() >= 8 {
+            settings.client_id = existing;
+        }
+    }
     persist_app_settings(&settings);
     register_user_hotkeys(
         &app,
@@ -362,6 +368,7 @@ fn save_settings(
     rt.hud.hud_blur = settings.hud_blur;
     rt.hud.hud_compact = settings.hud_compact;
     rt.hud.minimap_rotate = settings.minimap_rotate;
+    rt.hud.hud_shift_lights = settings.hud_shift_lights;
     rt.hud.auto_hide_hud = settings.auto_hide_hud;
     rt.hud.sound_enabled = settings.sound_enabled;
     rt.hud.sound_volume = settings.sound_volume.clamp(0.0, 1.0);
@@ -723,6 +730,7 @@ fn disconnect_room(state: State<'_, AppStateWrapper>) {
     rt.hud.my_selected_for_race = true;
     rt.hud.my_penalty_ms = 0;
     rt.hud.my_status = "lobby".into();
+    rt.hud.ws_reconnecting = false;
     rt.hud.announcement_text = None;
     rt.hud.standings.clear();
     rt.hud.drivers.clear();
@@ -1371,6 +1379,49 @@ fn judge_announce(
     Ok(())
 }
 
+#[tauri::command]
+fn set_custom_ghost(
+    state: State<'_, AppStateWrapper>,
+    track_id: Option<String>,
+    trail: Vec<TrailPoint>,
+    total_ms: u64,
+    label: String,
+) -> Result<(), String> {
+    let mut rt = state.0.lock().unwrap();
+    let key = track_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| rt.active_ghost_key());
+    rt.set_custom_ghost(key, &trail, total_ms, label.clone())?;
+    rt.log("INFO", format!("Загружен пользовательский Призрак (Ghost): {}", label));
+    rt.push_hud();
+    Ok(())
+}
+
+#[tauri::command]
+fn host_update_regulations(
+    state: State<'_, AppStateWrapper>,
+    regulations: Regulations,
+) -> Result<TrackConfig, String> {
+    let mut rt = state.0.lock().unwrap();
+    if rt.ws_out_tx.is_some() && !rt.hud.is_host {
+        return Err("Только админ комнаты может менять регламент трассы".into());
+    }
+    let mut track = rt
+        .active_track
+        .clone()
+        .ok_or_else(|| "Сначала выберите трассу для комнаты".to_string())?;
+    track.regulations = regulations;
+    rt.log("INFO", format!("Регламент трассы «{}» обновлён", track.name));
+    rt.set_track(track.clone());
+    if rt.ws_out_tx.is_some() {
+        rt.send_ws(ClientMsg::HostSetTrack {
+            track: track.clone(),
+        });
+    }
+    rt.push_hud();
+    Ok(track)
+}
+
 fn do_toggle_overlay_visible(app: &AppHandle, runtime: &Arc<Mutex<ClientRuntime>>) -> bool {
     let mut rt = runtime.lock().unwrap();
     rt.overlay_visible = !rt.overlay_visible;
@@ -1670,17 +1721,32 @@ pub fn run() {
     // Ensure Documents\DRAGGY exists and copy any legacy files from next to .exe on first run
     paths::migrate_legacy_files_if_needed();
     let runtime = Arc::new(Mutex::new(ClientRuntime::new()));
-    // Load saved user settings on startup (and auto-fill Steam nickname if still default)
+    // Load saved user settings on startup (and auto-fill Steam nickname & persistent client_id if missing)
     {
         let mut settings = load_app_settings();
+        let mut settings_dirty = false;
         if settings.driver_name.trim().is_empty() || settings.driver_name.trim() == "Racer" {
             if let Some(steam_nick) = plugin_installer::detect_steam_nickname() {
                 settings.driver_name = steam_nick;
-                persist_app_settings(&settings);
+                settings_dirty = true;
             }
+        }
+        if settings.client_id.trim().len() < 8 {
+            // Generate a persistent deterministic-length client ID for seamless reconnects
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let pid = std::process::id() as u128;
+            settings.client_id = format!("drg-{:016x}-{:08x}", nanos as u64, (pid ^ (nanos >> 64)) as u32);
+            settings_dirty = true;
+        }
+        if settings_dirty {
+            persist_app_settings(&settings);
         }
         let obs_layout = load_obs_layout();
         let mut rt = runtime.lock().unwrap();
+        rt.client_id = settings.client_id;
         rt.hud.speed_unit = settings.speed_unit;
         rt.hud.language = settings.language;
         rt.hud.obs_layout = obs_layout;
@@ -1689,6 +1755,7 @@ pub fn run() {
         rt.hud.hud_blur = settings.hud_blur;
         rt.hud.hud_compact = settings.hud_compact;
         rt.hud.minimap_rotate = settings.minimap_rotate;
+        rt.hud.hud_shift_lights = settings.hud_shift_lights;
         rt.hud.auto_hide_hud = settings.auto_hide_hud;
         rt.hud.sound_enabled = settings.sound_enabled;
         rt.hud.sound_volume = settings.sound_volume.clamp(0.0, 1.0);
@@ -1874,6 +1941,8 @@ pub fn run() {
             judge_set_selected_drivers,
             judge_set_room_race_config,
             judge_announce,
+            set_custom_ghost,
+            host_update_regulations,
             toggle_overlay_visible,
             toggle_overlay_edit_mode,
             recorder_start,

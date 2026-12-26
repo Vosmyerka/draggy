@@ -5,6 +5,7 @@
     hudScale = 1.0,
     hudOpacity = 0.9,
     hudCompact = false,
+    hudShiftLights = true,
     minimapRotate = false,
     lightsStyle = 'f1',
     speedUnit = 'kph',
@@ -13,6 +14,7 @@
     hudScale: number;
     hudOpacity: number;
     hudCompact: boolean;
+    hudShiftLights?: boolean;
     minimapRotate: boolean;
     lightsStyle: 'f1' | 'drag_tree';
     speedUnit: string;
@@ -126,9 +128,17 @@
           <div class="text-[7px] text-zinc-400">RACING</div>
         </div>
       </div>
-      <div class="h-1 w-full bg-zinc-800 rounded-full overflow-hidden">
-        <div class="h-full w-3/4 bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500"></div>
-      </div>
+      {#if hudShiftLights}
+        <div class="grid grid-cols-12 gap-0.5 h-1.5 w-full">
+          {#each Array(12) as _, idx}
+            <div class="rounded-sm {idx < 9 ? (idx < 5 ? 'bg-emerald-400' : idx < 8 ? 'bg-amber-400' : 'bg-red-500') : 'bg-zinc-800'}"></div>
+          {/each}
+        </div>
+      {:else}
+        <div class="h-1 w-full bg-zinc-800 rounded-full overflow-hidden">
+          <div class="h-full w-3/4 bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500"></div>
+        </div>
+      {/if}
       {#if !hudCompact}
         <div class="grid grid-cols-2 gap-1 text-[8px]">
           <div class="px-1.5 py-0.5 rounded bg-zinc-900">

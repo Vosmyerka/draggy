@@ -547,6 +547,74 @@ mod win_impl {
         );
     }
 
+    fn draw_rpm_bar_or_shift_leds(
+        pm: &mut Pixmap,
+        bar_x: f32,
+        bar_y: f32,
+        bar_w: f32,
+        bar_h: f32,
+        rpm_pct: f32,
+        shift_lights: bool,
+        card_a: u8,
+        fg_a: u8,
+        s: f32,
+    ) {
+        if shift_lights {
+            const SEGS: usize = 12;
+            let gap = 3.0 * s;
+            let seg_w = (bar_w - gap * ((SEGS - 1) as f32)) / (SEGS as f32);
+            let lit_count = (rpm_pct * (SEGS as f32)).ceil() as usize;
+            let redline = rpm_pct >= 0.94;
+            let flash_on = if redline {
+                let ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                (ms / 100) % 2 == 0
+            } else {
+                false
+            };
+            for i in 0..SEGS {
+                let sx = bar_x + (i as f32) * (seg_w + gap);
+                let is_lit = i < lit_count && rpm_pct > 0.02;
+                let col = if redline && flash_on {
+                    rgba(255, 255, 255, fg_a)
+                } else if !is_lit {
+                    rgba(39, 39, 42, card_a)
+                } else if i < 5 {
+                    rgba(52, 211, 153, fg_a)
+                } else if i < 9 {
+                    rgba(251, 191, 36, fg_a)
+                } else {
+                    rgba(239, 68, 68, fg_a)
+                };
+                fill_rounded_rect(pm, sx, bar_y, seg_w, bar_h, (bar_h * 0.45).max(1.5), col);
+            }
+        } else {
+            fill_rounded_rect(pm, bar_x, bar_y, bar_w, bar_h, bar_h * 0.5, rgba(39, 39, 42, card_a));
+            if rpm_pct > 0.005 {
+                if let Some(path) = rounded_rect_path(bar_x, bar_y, bar_w * rpm_pct, bar_h, bar_h * 0.5) {
+                    let mut paint = Paint::default();
+                    paint.anti_alias = true;
+                    if let Some(grad) = LinearGradient::new(
+                        Point::from_xy(bar_x, bar_y),
+                        Point::from_xy(bar_x + bar_w, bar_y),
+                        vec![
+                            GradientStop::new(0.0, rgba(52, 211, 153, fg_a)),
+                            GradientStop::new(0.6, rgba(251, 191, 36, fg_a)),
+                            GradientStop::new(1.0, rgba(239, 68, 68, fg_a)),
+                        ],
+                        SpreadMode::Pad,
+                        Transform::identity(),
+                    ) {
+                        paint.shader = grad;
+                    }
+                    pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+    }
+
     fn render_speedometer(hud: &HudSnapshot, fonts: &mut FontBook, ru: bool) -> Pixmap {
         let s = hud.hud_scale.clamp(0.7, 1.5);
         let edit = hud.overlay_edit_mode;
@@ -626,33 +694,24 @@ mod win_impl {
             fonts.draw_text_right(&mut pm, &format_ms(Some(hud.elapsed_ms)), ox + cw - 12.0 * s, oy + 26.0 * s, 18.0 * s, true, [52, 211, 153, fg_a]);
             fonts.draw_text_right(&mut pm, format_race_state(&hud.race_state, ru), ox + cw - 12.0 * s, oy + 40.0 * s, 9.5 * s, true, [161, 161, 170, fg_a]);
 
-            // Sleek RPM bar
+            // Sleek RPM bar or toggleable LED Shift Lights
             let bar_x = ox + 12.0 * s;
-            let bar_y = oy + 48.0 * s;
+            let bar_y = oy + 47.0 * s;
             let bar_w = cw - 24.0 * s;
-            let bar_h = 5.0 * s;
-            fill_rounded_rect(&mut pm, bar_x, bar_y, bar_w, bar_h, 2.5 * s, rgba(39, 39, 42, card_a));
+            let bar_h = if hud.hud_shift_lights { 6.5 * s } else { 5.0 * s };
             let rpm_pct = (hud.rpm / hud.rpm_max.max(1000.0)).clamp(0.0, 1.0);
-            if rpm_pct > 0.005 {
-                if let Some(path) = rounded_rect_path(bar_x, bar_y, bar_w * rpm_pct, bar_h, 2.5 * s) {
-                    let mut paint = Paint::default();
-                    paint.anti_alias = true;
-                    if let Some(grad) = LinearGradient::new(
-                        Point::from_xy(bar_x, bar_y),
-                        Point::from_xy(bar_x + bar_w, bar_y),
-                        vec![
-                            GradientStop::new(0.0, rgba(52, 211, 153, fg_a)),
-                            GradientStop::new(0.6, rgba(251, 191, 36, fg_a)),
-                            GradientStop::new(1.0, rgba(239, 68, 68, fg_a)),
-                        ],
-                        SpreadMode::Pad,
-                        Transform::identity(),
-                    ) {
-                        paint.shader = grad;
-                    }
-                    pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-                }
-            }
+            draw_rpm_bar_or_shift_leds(
+                &mut pm,
+                bar_x,
+                bar_y,
+                bar_w,
+                bar_h,
+                rpm_pct,
+                hud.hud_shift_lights,
+                card_a,
+                fg_a,
+                s,
+            );
 
             let mut cy = oy + 58.0 * s;
             if has_judge_badge {
@@ -816,33 +875,24 @@ mod win_impl {
             1.0,
         );
 
-        // RPM bar
+        // RPM bar or toggleable LED Shift Lights
         let bar_x = ox + 12.0 * s;
-        let bar_y = oy + 68.0 * s;
+        let bar_y = oy + 67.0 * s;
         let bar_w = cw - 24.0 * s;
-        let bar_h = 6.0 * s;
-        fill_rounded_rect(&mut pm, bar_x, bar_y, bar_w, bar_h, 3.0 * s, rgba(39, 39, 42, card_a));
+        let bar_h = if hud.hud_shift_lights { 7.5 * s } else { 6.0 * s };
         let rpm_pct = (hud.rpm / hud.rpm_max.max(1000.0)).clamp(0.0, 1.0);
-        if rpm_pct > 0.005 {
-            if let Some(path) = rounded_rect_path(bar_x, bar_y, bar_w * rpm_pct, bar_h, 3.0 * s) {
-                let mut paint = Paint::default();
-                paint.anti_alias = true;
-                if let Some(grad) = LinearGradient::new(
-                    Point::from_xy(bar_x, bar_y),
-                    Point::from_xy(bar_x + bar_w, bar_y),
-                    vec![
-                        GradientStop::new(0.0, rgba(52, 211, 153, fg_a)),
-                        GradientStop::new(0.6, rgba(251, 191, 36, fg_a)),
-                        GradientStop::new(1.0, rgba(239, 68, 68, fg_a)),
-                    ],
-                    SpreadMode::Pad,
-                    Transform::identity(),
-                ) {
-                    paint.shader = grad;
-                }
-                pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-            }
-        }
+        draw_rpm_bar_or_shift_leds(
+            &mut pm,
+            bar_x,
+            bar_y,
+            bar_w,
+            bar_h,
+            rpm_pct,
+            hud.hud_shift_lights,
+            card_a,
+            fg_a,
+            s,
+        );
 
         let mut cy = oy + 82.0 * s;
 
