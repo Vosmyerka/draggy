@@ -149,6 +149,7 @@ export interface FinalEntry {
   trail?: TrailPoint[];
   false_start?: boolean;
   penalty_ms?: number;
+  best_sectors_ms?: Array<number | null>;
 }
 
 export interface WidgetRect {

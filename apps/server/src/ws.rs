@@ -659,7 +659,14 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         }
                     }
 
-                    ClientMsg::RaceFinished { total_ms, best_lap_ms, drag_metrics, valid, mut trail } => {
+                    ClientMsg::RaceFinished {
+                        total_ms,
+                        best_lap_ms,
+                        drag_metrics,
+                        valid,
+                        mut trail,
+                        best_sectors_ms,
+                    } => {
                         if let Some(room) = &current_room {
                             let mut finalize_payload = None;
                             let mut spawn_dnf_timer: Option<(u64, u16)> = None;
@@ -677,6 +684,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                     d.elapsed_ms = total_ms;
                                     if best_lap_ms.is_some() {
                                         d.best_lap_ms = best_lap_ms;
+                                    }
+                                    if !best_sectors_ms.is_empty() {
+                                        d.best_sectors_ms = best_sectors_ms;
                                     }
                                     d.drag_metrics = drag_metrics;
                                     d.valid = d.valid && valid;

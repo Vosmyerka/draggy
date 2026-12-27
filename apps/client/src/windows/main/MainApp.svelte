@@ -305,7 +305,50 @@
     historyTab = 'compare';
   }
 
-  // Per-track TOP-10 Leaderboard computed from filtered race history
+  // Estimate segment times across N equal distance slices from a trail (fallback for runs without saved gate sectors)
+  function computeTrailSegmentTimes(
+    trail: import('../../lib/types').TrailPoint[],
+    refTimeMs: number,
+    segments = 10,
+  ): number[] | null {
+    if (trail.length < 4 || refTimeMs <= 0) return null;
+    const cumD: number[] = [0];
+    const cumW: number[] = [0];
+    let d = 0;
+    let w = 0;
+    for (let i = 1; i < trail.length; i++) {
+      const seg = Math.hypot(trail[i].x - trail[i - 1].x, trail[i].z - trail[i - 1].z);
+      const avgMps = Math.max(2.0, ((trail[i].speed_kph + trail[i - 1].speed_kph) * 0.5) / 3.6);
+      d += seg;
+      w += seg / avgMps;
+      cumD.push(d);
+      cumW.push(w);
+    }
+    if (d < 20 || w <= 0) return null;
+    const sampleTimeAtDist = (targetD: number): number => {
+      let lo = 0;
+      let hi = cumD.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cumD[mid] <= targetD) lo = mid;
+        else hi = mid;
+      }
+      const span = Math.max(1e-6, cumD[hi] - cumD[lo]);
+      const frac = Math.max(0, Math.min(1, (targetD - cumD[lo]) / span));
+      const interpW = cumW[lo] + (cumW[hi] - cumW[lo]) * frac;
+      return (interpW / w) * refTimeMs;
+    };
+    const out: number[] = [];
+    let prevT = 0;
+    for (let s = 1; s <= segments; s++) {
+      const t = sampleTimeAtDist((d * s) / segments);
+      out.push(Math.max(1, t - prevT));
+      prevT = t;
+    }
+    return out;
+  }
+
+  // Per-track TOP-10 Leaderboard + Global Theoretical Best computed across ALL valid runs (self + others)
   let trackLeaderboards = $derived.by(() => {
     const byTrack = new Map<
       string,
@@ -321,6 +364,11 @@
           qmMs?: number | null;
           date: string;
         }[];
+        bestSectors: Array<{ ms: number; driver: string } | null>;
+        bestTrailSegs: Array<{ ms: number; driver: string } | null>;
+        trailRunsCount: number;
+        theoreticalBestMs: number | null;
+        theoreticalTooltip: string;
       }
     >();
 
@@ -331,7 +379,15 @@
         const key = rec.track_name || rec.track_id;
         let bucket = byTrack.get(key);
         if (!bucket) {
-          bucket = { trackName: key, entries: [] };
+          bucket = {
+            trackName: key,
+            entries: [],
+            bestSectors: [],
+            bestTrailSegs: [],
+            trailRunsCount: 0,
+            theoreticalBestMs: null,
+            theoreticalTooltip: '',
+          };
           byTrack.set(key, bucket);
         }
         bucket.entries.push({
@@ -344,6 +400,40 @@
           qmMs: r.drag_metrics?.quarter_mile_ms,
           date: rec.finished_at.slice(0, 10),
         });
+
+        // 1. Exact gate-to-gate sectors (all new circuit runs)
+        const secs = r.best_sectors_ms ?? [];
+        if (secs.length > 0) {
+          while (bucket.bestSectors.length < secs.length) bucket.bestSectors.push(null);
+          for (let i = 0; i < secs.length; i++) {
+            const ms = secs[i];
+            if (ms != null && ms > 0) {
+              const cur = bucket.bestSectors[i];
+              if (!cur || ms < cur.ms) {
+                bucket.bestSectors[i] = { ms, driver: r.name };
+              }
+            }
+          }
+        }
+
+        // 2. Trail distance-segment fallback (works for all existing runs & drag runs with trails!)
+        if (r.trail && r.trail.length >= 4) {
+          const refMs = r.best_lap_ms ?? r.total_ms;
+          const segs = computeTrailSegmentTimes(r.trail, refMs, 10);
+          if (segs) {
+            bucket.trailRunsCount += 1;
+            if (bucket.bestTrailSegs.length === 0) {
+              bucket.bestTrailSegs = segs.map((ms) => ({ ms, driver: r.name }));
+            } else {
+              for (let i = 0; i < segs.length; i++) {
+                const cur = bucket.bestTrailSegs[i];
+                if (!cur || segs[i] < cur.ms) {
+                  bucket.bestTrailSegs[i] = { ms: segs[i], driver: r.name };
+                }
+              }
+            }
+          }
+        }
       }
     }
 
@@ -351,6 +441,20 @@
     for (const b of list) {
       b.entries.sort((a, b2) => a.timeMs - b2.timeMs);
       b.entries = b.entries.slice(0, 10);
+
+      if (b.bestSectors.length > 0 && b.bestSectors.every((s) => s != null)) {
+        b.theoreticalBestMs = Math.round(b.bestSectors.reduce((acc, s) => acc + (s?.ms ?? 0), 0));
+        b.theoreticalTooltip =
+          (lang === 'ru' ? 'Теоретический идеал по лучшим секторам всех игроков: ' : 'Theoretical best from all drivers\' sectors: ') +
+          b.bestSectors.map((s, idx) => `S${idx + 1} ${formatMs(s?.ms)} (${s?.driver})`).join(' · ');
+      } else if (b.bestTrailSegs.length > 0 && b.trailRunsCount >= 1) {
+        b.theoreticalBestMs = Math.round(b.bestTrailSegs.reduce((acc, s) => acc + (s?.ms ?? 0), 0));
+        b.theoreticalTooltip = tr(
+          lang,
+          `Теоретический идеал по 10 отрезкам маршрута (из ${b.trailRunsCount} заездов всех игроков)`,
+          `Theoretical best across 10 track segments (from ${b.trailRunsCount} runs)`,
+        );
+      }
     }
     return list;
   });
@@ -2661,7 +2765,7 @@
                 <div class="text-[11px] text-zinc-500">
                   Best: {formatMs(hud?.best_lap_ms)}
                   {#if hud?.theoretical_best_ms != null}
-                    <span class="text-purple-400 ml-1">· {tr(lang, 'Идеал:', 'Ideal:')} {formatMs(hud.theoretical_best_ms)}</span>
+                    <span class="text-purple-400 ml-1">· {tr(lang, 'Теоретический идеал:', 'Theoretical:')} {formatMs(hud.theoretical_best_ms)}</span>
                   {/if}
                 </div>
               {/if}
@@ -3091,8 +3195,18 @@
               <div class="space-y-4">
                 {#each trackLeaderboards as lb}
                   <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-2.5 text-xs">
-                    <div class="flex items-center justify-between">
-                      <span class="font-black text-sm text-amber-400">🏆 {lb.trackName}</span>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-black text-sm text-amber-400">🏆 {lb.trackName}</span>
+                        {#if lb.theoreticalBestMs != null}
+                          <span
+                            class="px-2 py-0.5 rounded-lg bg-purple-500/15 border border-purple-500/35 text-purple-300 font-mono text-[11px] font-bold"
+                            title={lb.theoreticalTooltip}
+                          >
+                            ✨ {tr(lang, 'Теоретический идеал:', 'Theoretical:')} {formatMs(lb.theoreticalBestMs)}
+                          </span>
+                        {/if}
+                      </div>
                       <span class="text-[11px] text-zinc-500">TOP-{lb.entries.length}</span>
                     </div>
                     <table class="w-full tabular-nums">

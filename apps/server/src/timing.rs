@@ -28,6 +28,7 @@ pub struct DriverLiveState {
     pub selected_for_race: bool,
     pub last_lap_ms: Option<u64>,
     pub best_lap_ms: Option<u64>,
+    pub best_sectors_ms: Vec<Option<u64>>,
     pub total_ms: Option<u64>,
     pub drag_metrics: Option<DragMetrics>,
     pub valid: bool,
@@ -63,6 +64,7 @@ impl DriverLiveState {
             selected_for_race: true,
             last_lap_ms: None,
             best_lap_ms: None,
+            best_sectors_ms: Vec::new(),
             total_ms: None,
             drag_metrics: None,
             valid: true,
@@ -87,6 +89,7 @@ impl DriverLiveState {
         self.penalty_ms = 0;
         self.last_lap_ms = None;
         self.best_lap_ms = None;
+        self.best_sectors_ms.clear();
         self.total_ms = None;
         self.drag_metrics = None;
         self.valid = true;
@@ -230,6 +233,7 @@ pub fn compute_final_results(drivers: &[&DriverLiveState]) -> Vec<FinalEntry> {
                 trail: d.trail.clone(),
                 false_start: d.false_start,
                 penalty_ms: d.penalty_ms,
+                best_sectors_ms: d.best_sectors_ms.clone(),
             })
         })
         .collect()

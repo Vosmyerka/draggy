@@ -1325,6 +1325,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     trail: rt.current_trail.clone(),
                                                     false_start: rt.hud.false_start,
                                                     penalty_ms: 0,
+                                                    best_sectors_ms: Vec::new(),
                                                 };
                                                 if rt.hud.final_results.is_empty() {
                                                     rt.hud.final_results = vec![entry.clone()];
@@ -1354,6 +1355,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     drag_metrics: Some(metrics),
                                                     valid,
                                                     trail: downsample_trail(&rt.current_trail, 400),
+                                                    best_sectors_ms: Vec::new(),
                                                 });
                                             }
                                             DragEvent::Violation { kind, details } => {
@@ -1511,6 +1513,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     trail: rt.current_trail.clone(),
                                                     false_start: rt.hud.false_start,
                                                     penalty_ms: 0,
+                                                    best_sectors_ms: rt.hud.best_sectors_ms.clone(),
                                                 };
                                                 if rt.hud.final_results.is_empty() {
                                                     rt.hud.final_results = vec![entry.clone()];
@@ -1540,6 +1543,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     drag_metrics: None,
                                                     valid,
                                                     trail: downsample_trail(&rt.current_trail, 400),
+                                                    best_sectors_ms: rt.hud.best_sectors_ms.clone(),
                                                 });
                                             }
                                             CircuitEvent::Violation { kind, lap, details } => {
@@ -1600,6 +1604,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     trail: rt.current_trail.clone(),
                                                     false_start: false,
                                                     penalty_ms: 0,
+                                                    best_sectors_ms: Vec::new(),
                                                 };
                                                 rt.hud.final_results = vec![entry.clone()];
                                                 let slug = label
@@ -1641,6 +1646,7 @@ pub fn spawn_telemetry_thread(runtime: Arc<Mutex<ClientRuntime>>) {
                                                     trail: rt.current_trail.clone(),
                                                     false_start: false,
                                                     penalty_ms: 0,
+                                                    best_sectors_ms: Vec::new(),
                                                 };
                                                 rt.hud.final_results = vec![entry.clone()];
                                                 let dist_m = rt.free_dragy_target_m.round() as u32;

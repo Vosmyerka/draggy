@@ -227,6 +227,8 @@ pub struct FinalEntry {
     pub false_start: bool,
     #[serde(default)]
     pub penalty_ms: u64,
+    #[serde(default)]
+    pub best_sectors_ms: Vec<Option<u64>>,
 }
 
 /// Messages sent from Desktop Client -> Live Timing Server over WebSocket.
@@ -337,6 +339,8 @@ pub enum ClientMsg {
         valid: bool,
         #[serde(default)]
         trail: Vec<TrailPoint>,
+        #[serde(default)]
+        best_sectors_ms: Vec<Option<u64>>,
     },
     Violation {
         kind: ViolationKind,
