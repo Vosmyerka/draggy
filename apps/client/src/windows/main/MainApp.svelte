@@ -348,8 +348,15 @@
     return out;
   }
 
-  // Per-track TOP-10 Leaderboard + Global Theoretical Best computed across ALL valid runs (self + others)
+  // Per-track TOP-10 Leaderboard + Per-Vehicle Theoretical Best computed across ALL valid runs (self + others)
   let trackLeaderboards = $derived.by(() => {
+    type VehicleIdealAcc = {
+      vehicle: string;
+      bestSectors: Array<{ ms: number; driver: string } | null>;
+      bestTrailSegs: Array<{ ms: number; driver: string } | null>;
+      trailRunsCount: number;
+      runsCount: number;
+    };
     const byTrack = new Map<
       string,
       {
@@ -364,11 +371,13 @@
           qmMs?: number | null;
           date: string;
         }[];
-        bestSectors: Array<{ ms: number; driver: string } | null>;
-        bestTrailSegs: Array<{ ms: number; driver: string } | null>;
-        trailRunsCount: number;
-        theoreticalBestMs: number | null;
-        theoreticalTooltip: string;
+        byVehicle: Map<string, VehicleIdealAcc>;
+        vehicleIdeals: {
+          vehicle: string;
+          ms: number;
+          tooltip: string;
+          runsCount: number;
+        }[];
       }
     >();
 
@@ -382,17 +391,15 @@
           bucket = {
             trackName: key,
             entries: [],
-            bestSectors: [],
-            bestTrailSegs: [],
-            trailRunsCount: 0,
-            theoreticalBestMs: null,
-            theoreticalTooltip: '',
+            byVehicle: new Map(),
+            vehicleIdeals: [],
           };
           byTrack.set(key, bucket);
         }
+        const vehName = (r.vehicle_name ?? '').trim() || '—';
         bucket.entries.push({
           name: r.name,
-          vehicle: r.vehicle_name || '—',
+          vehicle: vehName,
           timeMs: r.total_ms,
           bestLapMs: r.best_lap_ms,
           zero60Ms: r.drag_metrics?.zero_to_60_mph_ms,
@@ -401,16 +408,29 @@
           date: rec.finished_at.slice(0, 10),
         });
 
+        let vAcc = bucket.byVehicle.get(vehName);
+        if (!vAcc) {
+          vAcc = {
+            vehicle: vehName,
+            bestSectors: [],
+            bestTrailSegs: [],
+            trailRunsCount: 0,
+            runsCount: 0,
+          };
+          bucket.byVehicle.set(vehName, vAcc);
+        }
+        vAcc.runsCount += 1;
+
         // 1. Exact gate-to-gate sectors (all new circuit runs)
         const secs = r.best_sectors_ms ?? [];
         if (secs.length > 0) {
-          while (bucket.bestSectors.length < secs.length) bucket.bestSectors.push(null);
+          while (vAcc.bestSectors.length < secs.length) vAcc.bestSectors.push(null);
           for (let i = 0; i < secs.length; i++) {
             const ms = secs[i];
             if (ms != null && ms > 0) {
-              const cur = bucket.bestSectors[i];
+              const cur = vAcc.bestSectors[i];
               if (!cur || ms < cur.ms) {
-                bucket.bestSectors[i] = { ms, driver: r.name };
+                vAcc.bestSectors[i] = { ms, driver: r.name };
               }
             }
           }
@@ -421,14 +441,14 @@
           const refMs = r.best_lap_ms ?? r.total_ms;
           const segs = computeTrailSegmentTimes(r.trail, refMs, 10);
           if (segs) {
-            bucket.trailRunsCount += 1;
-            if (bucket.bestTrailSegs.length === 0) {
-              bucket.bestTrailSegs = segs.map((ms) => ({ ms, driver: r.name }));
+            vAcc.trailRunsCount += 1;
+            if (vAcc.bestTrailSegs.length === 0) {
+              vAcc.bestTrailSegs = segs.map((ms) => ({ ms, driver: r.name }));
             } else {
               for (let i = 0; i < segs.length; i++) {
-                const cur = bucket.bestTrailSegs[i];
+                const cur = vAcc.bestTrailSegs[i];
                 if (!cur || segs[i] < cur.ms) {
-                  bucket.bestTrailSegs[i] = { ms: segs[i], driver: r.name };
+                  vAcc.bestTrailSegs[i] = { ms: segs[i], driver: r.name };
                 }
               }
             }
@@ -442,19 +462,26 @@
       b.entries.sort((a, b2) => a.timeMs - b2.timeMs);
       b.entries = b.entries.slice(0, 10);
 
-      if (b.bestSectors.length > 0 && b.bestSectors.every((s) => s != null)) {
-        b.theoreticalBestMs = Math.round(b.bestSectors.reduce((acc, s) => acc + (s?.ms ?? 0), 0));
-        b.theoreticalTooltip =
-          (lang === 'ru' ? 'Теоретический идеал по лучшим секторам всех игроков: ' : 'Theoretical best from all drivers\' sectors: ') +
-          b.bestSectors.map((s, idx) => `S${idx + 1} ${formatMs(s?.ms)} (${s?.driver})`).join(' · ');
-      } else if (b.bestTrailSegs.length > 0 && b.trailRunsCount >= 1) {
-        b.theoreticalBestMs = Math.round(b.bestTrailSegs.reduce((acc, s) => acc + (s?.ms ?? 0), 0));
-        b.theoreticalTooltip = tr(
-          lang,
-          `Теоретический идеал по 10 отрезкам маршрута (из ${b.trailRunsCount} заездов всех игроков)`,
-          `Theoretical best across 10 track segments (from ${b.trailRunsCount} runs)`,
-        );
+      for (const vAcc of b.byVehicle.values()) {
+        if (vAcc.bestSectors.length > 0 && vAcc.bestSectors.every((s) => s != null)) {
+          const ms = Math.round(vAcc.bestSectors.reduce((acc, s) => acc + (s?.ms ?? 0), 0));
+          const tooltip =
+            (lang === 'ru'
+              ? `Теоретический идеал (${vAcc.vehicle}) по лучшим секторам: `
+              : `Theoretical best (${vAcc.vehicle}) from best sectors: `) +
+            vAcc.bestSectors.map((s, idx) => `S${idx + 1} ${formatMs(s?.ms)} (${s?.driver})`).join(' · ');
+          b.vehicleIdeals.push({ vehicle: vAcc.vehicle, ms, tooltip, runsCount: vAcc.runsCount });
+        } else if (vAcc.bestTrailSegs.length > 0 && vAcc.trailRunsCount >= 1) {
+          const ms = Math.round(vAcc.bestTrailSegs.reduce((acc, s) => acc + (s?.ms ?? 0), 0));
+          const tooltip = tr(
+            lang,
+            `Теоретический идеал (${vAcc.vehicle}) по 10 отрезкам маршрута (из ${vAcc.trailRunsCount} заездов)`,
+            `Theoretical best (${vAcc.vehicle}) across 10 track segments (from ${vAcc.trailRunsCount} runs)`,
+          );
+          b.vehicleIdeals.push({ vehicle: vAcc.vehicle, ms, tooltip, runsCount: vAcc.runsCount });
+        }
       }
+      b.vehicleIdeals.sort((a, b2) => a.ms - b2.ms);
     }
     return list;
   });
@@ -3196,19 +3223,25 @@
                 {#each trackLeaderboards as lb}
                   <div class="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-2.5 text-xs">
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <span class="font-black text-sm text-amber-400">🏆 {lb.trackName}</span>
-                        {#if lb.theoreticalBestMs != null}
-                          <span
-                            class="px-2 py-0.5 rounded-lg bg-purple-500/15 border border-purple-500/35 text-purple-300 font-mono text-[11px] font-bold"
-                            title={lb.theoreticalTooltip}
-                          >
-                            ✨ {tr(lang, 'Теоретический идеал:', 'Theoretical:')} {formatMs(lb.theoreticalBestMs)}
-                          </span>
-                        {/if}
-                      </div>
+                      <span class="font-black text-sm text-amber-400">🏆 {lb.trackName}</span>
                       <span class="text-[11px] text-zinc-500">TOP-{lb.entries.length}</span>
                     </div>
+                    {#if lb.vehicleIdeals.length > 0}
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-[11px] text-purple-300/80 font-semibold">
+                          ✨ {tr(lang, 'Теоретический идеал:', 'Theoretical best:')}
+                        </span>
+                        {#each lb.vehicleIdeals as vi}
+                          <span
+                            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-purple-500/15 border border-purple-500/35 text-purple-200 text-[11px]"
+                            title={vi.tooltip}
+                          >
+                            <span class="text-purple-300/90 truncate max-w-[180px]">{vi.vehicle}</span>
+                            <span class="font-mono font-bold text-purple-100">{formatMs(vi.ms)}</span>
+                          </span>
+                        {/each}
+                      </div>
+                    {/if}
                     <table class="w-full tabular-nums">
                       <thead class="text-zinc-500 border-b border-zinc-800 text-left">
                         <tr>
